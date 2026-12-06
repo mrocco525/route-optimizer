@@ -1,7 +1,7 @@
 // Input validation for find_best_route. Pure: no network or Firestore.
 
 import { MAX_PLACE_ID_LENGTH, MAX_STOPS_PER_SEARCH, MAX_STOP_LENGTH, MAX_TEXT_LENGTH } from "./config";
-import type { EndInput, RouteRequest, StartInput } from "./types";
+import type { EndInput, LatLng, RouteRequest, StartInput, StopPosition } from "./types";
 
 /** Thrown for bad input. index.ts turns it into an "invalid-argument" HttpsError. */
 export class ValidationError extends Error {
@@ -56,6 +56,16 @@ export function validate_start(value: unknown): StartInput {
   throw new ValidationError("Choose a start: use your location or type an address.");
 }
 
+/** { lat, lng } for reverse_geocode. */
+export function validate_lat_lng(value: unknown): LatLng {
+  const lat = is_record(value) ? validate_number_in_range(value.lat, -90, 90) : null;
+  const lng = is_record(value) ? validate_number_in_range(value.lng, -180, 180) : null;
+  if (lat === null || lng === null) {
+    throw new ValidationError("Your location looks invalid. Try again or type a start address.");
+  }
+  return { lat, lng };
+}
+
 export function validate_end(value: unknown): EndInput {
   if (!is_record(value)) {
     throw new ValidationError("Enter where you want to end up.");
@@ -92,6 +102,34 @@ export function validate_stops(value: unknown): string[] {
   });
 }
 
+const STOP_POSITIONS: readonly StopPosition[] = ["any", "first", "last"];
+
+/**
+ * One position per stop; missing means every stop is "any". At most one stop may be first and
+ * one last, and one stop can't be both.
+ */
+export function validate_stop_positions(value: unknown, stop_count: number): StopPosition[] {
+  if (value === undefined || value === null) {
+    return Array.from({ length: stop_count }, () => "any");
+  }
+  if (!Array.isArray(value) || value.length !== stop_count) {
+    throw new ValidationError("Each stop needs a position: Any, First or Last.");
+  }
+  const positions = value.map((position): StopPosition => {
+    if (typeof position !== "string" || !STOP_POSITIONS.includes(position as StopPosition)) {
+      throw new ValidationError("A stop position must be Any, First or Last.");
+    }
+    return position as StopPosition;
+  });
+  if (positions.filter((position) => position === "first").length > 1) {
+    throw new ValidationError("Only one stop can be first.");
+  }
+  if (positions.filter((position) => position === "last").length > 1) {
+    throw new ValidationError("Only one stop can be last.");
+  }
+  return positions;
+}
+
 export function validate_route_request(data: unknown): RouteRequest {
   if (!is_record(data)) {
     throw new ValidationError("Fill in a start, at least one stop and an end.");
@@ -102,5 +140,6 @@ export function validate_route_request(data: unknown): RouteRequest {
   if (data.keep_order !== undefined && typeof data.keep_order !== "boolean") {
     throw new ValidationError("Keep my order must be on or off.");
   }
-  return { start, end, stops, keep_order: data.keep_order === true };
+  const stop_positions = validate_stop_positions(data.stop_positions, stops.length);
+  return { start, end, stops, stop_positions, keep_order: data.keep_order === true };
 }

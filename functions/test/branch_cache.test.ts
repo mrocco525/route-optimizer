@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { Firestore } from "firebase-admin/firestore";
 import {
+  BRANCH_CACHE_KEY_VERSION,
   branch_cache_key,
+  create_firestore_branch_cache,
   cache_expires_at,
   create_memory_branch_cache,
   from_cached_branches,
@@ -36,9 +39,38 @@ describe("normalize_store_name", () => {
   });
 });
 
+describe("branch_cache_key version", () => {
+  it("starts with v2 so entries saved before the matching fix are ignored", () => {
+    expect(BRANCH_CACHE_KEY_VERSION).toBe("v2");
+    expect(branch_cache_key({ ...PARTS, store: "Kohl's" })).toBe("v2__geoapify__kohls__40.06_-83.11__15000");
+  });
+
+  it("does not read an old unversioned entry, like the empty one cached for kohls", async () => {
+    const old_key = "geoapify__kohls__40.06_-83.11__15000";
+    const docs = new Map<string, Record<string, unknown>>([
+      [old_key, { branches: [], expires_at: new Date(Date.now() + DAY_MS) }],
+    ]);
+    const fake_db = {
+      collection: () => ({
+        doc: (id: string) => ({
+          get: async () => ({ exists: docs.has(id), get: (field: string) => docs.get(id)?.[field] }),
+          set: async (data: Record<string, unknown>) => {
+            docs.set(id, data);
+          },
+        }),
+      }),
+    } as unknown as Firestore;
+    const cache = create_firestore_branch_cache(fake_db);
+    expect(await cache.get({ ...PARTS, store: "kohls" })).toBeNull();
+    await cache.set({ ...PARTS, store: "Kohl's" }, [TARGET]);
+    expect([...docs.keys()]).toContain("v2__geoapify__kohls__40.06_-83.11__15000");
+    expect(await cache.get({ ...PARTS, store: "kohls" })).toHaveLength(1);
+  });
+});
+
 describe("branch_cache_key", () => {
   it("combines provider, normalized store name, center to 2 decimals and radius", () => {
-    expect(branch_cache_key(PARTS)).toBe("geoapify__whole_foods__40.06_-83.11__15000");
+    expect(branch_cache_key(PARTS)).toBe("v2__geoapify__whole_foods__40.06_-83.11__15000");
   });
 
   it("gives the same key for the same store typed differently nearby", () => {

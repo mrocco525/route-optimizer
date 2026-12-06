@@ -4,8 +4,13 @@
 //   start -> any branch, branch -> branch of a different stop, any branch -> end.
 // With keep_order it only looks up consecutive pairs:
 //   start -> stop 1 branches, stop k branches -> stop k+1 branches, last stop branches -> end.
+// With a first or last lock it only asks for the pairs some allowed order uses (start -> the
+// first stop, the last stop -> end, and no pair leaving the last stop or entering the first).
 // A provider request is a rectangle (every origin x every destination) and is billed as one,
 // so the pairs are grouped into rectangles that cost the least under that provider's rule.
+
+import { allowed_orders } from "./optimizer";
+import type { StopPosition } from "./types";
 
 export interface MatrixPair {
   from_id: string;
@@ -48,16 +53,44 @@ export function pair_key(from_id: string, to_id: string): string {
   return `${from_id}>${to_id}`;
 }
 
+/** The pairs consecutive stops use in at least one of `orders`, in a stable order. */
+export function pairs_for_orders(start_id: string, end_id: string, stops: StopBranchIds[], orders: number[][]): MatrixPair[] {
+  const pairs: MatrixPair[] = [];
+  const seen = new Set<string>();
+  const add = (from_id: string, to_id: string): void => {
+    const key = pair_key(from_id, to_id);
+    if (!seen.has(key)) {
+      seen.add(key);
+      pairs.push({ from_id, to_id });
+    }
+  };
+  for (const order of orders) {
+    const nodes = [[start_id], ...order.map((stop_index) => stops[stop_index].branch_ids), [end_id]];
+    for (let index = 0; index < nodes.length - 1; index += 1) {
+      for (const from_id of nodes[index]) {
+        for (const to_id of nodes[index + 1]) {
+          add(from_id, to_id);
+        }
+      }
+    }
+  }
+  return pairs;
+}
+
 /** Every pair the optimizer can look up, in a stable order. */
 export function needed_pairs(
   start_id: string,
   end_id: string,
   stops: StopBranchIds[],
   keep_order: boolean,
+  positions: readonly StopPosition[] = [],
 ): MatrixPair[] {
   const pairs: MatrixPair[] = [];
   if (stops.length === 0) {
     return pairs;
+  }
+  if (!keep_order && positions.some((position) => position !== "any")) {
+    return pairs_for_orders(start_id, end_id, stops, allowed_orders(stops.length, positions));
   }
   if (keep_order) {
     for (const to_id of stops[0].branch_ids) {

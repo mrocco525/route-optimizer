@@ -4,7 +4,7 @@
 //   usage/{uid}            { month_key: "YYYY-MM", search_count, updated_at }
 //   users/{uid}            { plan: "premium" }  (set by hand in the console)
 //   app_usage/{YYYY-MM-DD} { search_count }
-//   usage_daily/{YYYY-MM-DD} { google_timing_calls }  (Google route timings per UTC day)
+//   usage_daily/{YYYY-MM-DD} { google_timing_calls, reverse_geocode_calls }  (per UTC day)
 
 import { FieldValue, type DocumentData, type Firestore } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
@@ -144,11 +144,12 @@ export function next_timing_count(current: unknown, daily_cap: number): number |
 }
 
 /**
- * Counts Google timing calls in usage_daily/{YYYY-MM-DD}.google_timing_calls (UTC day).
- * reserve() adds one and returns true, or returns false once the day's count reached daily_cap.
+ * Counts calls in one field of usage_daily/{YYYY-MM-DD} (UTC day). reserve() adds one and
+ * returns true, or returns false once the day's count reached daily_cap.
  */
-export function create_firestore_timing_counter(
+export function create_firestore_daily_counter(
   db: Firestore,
+  field: string,
   daily_cap: number,
   now: () => Date = () => new Date(),
 ): { reserve(): Promise<boolean> } {
@@ -157,13 +158,22 @@ export function create_firestore_timing_counter(
       const ref = db.collection("usage_daily").doc(day_key(now()));
       return db.runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
-        const next = next_timing_count(snapshot.get("google_timing_calls"), daily_cap);
+        const next = next_timing_count(snapshot.get(field), daily_cap);
         if (next === null) {
           return false;
         }
-        transaction.set(ref, { google_timing_calls: next, updated_at: FieldValue.serverTimestamp() }, { merge: true });
+        transaction.set(ref, { [field]: next, updated_at: FieldValue.serverTimestamp() }, { merge: true });
         return true;
       });
     },
   };
+}
+
+/** Google timing calls, in usage_daily/{YYYY-MM-DD}.google_timing_calls. */
+export function create_firestore_timing_counter(
+  db: Firestore,
+  daily_cap: number,
+  now: () => Date = () => new Date(),
+): { reserve(): Promise<boolean> } {
+  return create_firestore_daily_counter(db, "google_timing_calls", daily_cap, now);
 }

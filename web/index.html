@@ -53,11 +53,7 @@
           <button type="button" id="use_location_button" class="secondary_button" aria-pressed="false">
             <span aria-hidden="true">◎</span> Use my location
           </button>
-          <div id="location_status" class="location_status" hidden>
-            <span id="location_text"></span>
-            <button type="button" id="clear_location_button" class="link_button">Clear</button>
-          </div>
-          <label for="start_input" class="field_label">Or type a start address</label>
+          <label for="start_input" class="field_label">Start address</label>
           <input
             id="start_input"
             name="start"
@@ -67,7 +63,13 @@
             autocomplete="street-address"
             maxlength="200"
             placeholder="2060 Crown Plaza Dr, Columbus, OH"
+            aria-describedby="location_text location_warning"
           />
+          <div id="location_status" class="location_status" aria-live="polite" hidden>
+            <span id="location_text"></span>
+            <button type="button" id="clear_location_button" class="link_button">Clear</button>
+          </div>
+          <p id="location_warning" class="location_warning" hidden></p>
         </section>
 
         <section class="card" aria-labelledby="stops_heading">

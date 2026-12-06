@@ -1,6 +1,6 @@
 # Route Optimizer
 
-A mobile-first web app that plans the fastest way to run your errands. Enter a start, an end and 1 to 3 stops by name ("Target", "Whole Foods"). For each stop it finds nearby branches, then picks the branch for each stop and the stop order with the shortest total drive time. Turn on **Keep my order** to lock the order so it only picks branches. You get total minutes and miles, each leg, **Open in Google Maps** and **Open in Apple Maps** buttons with every stop filled in, and **Share trip**.
+A mobile-first web app that plans the fastest way to run your errands. Enter a start, an end and 1 to 3 stops by name ("Target", "Whole Foods"). For each stop it finds nearby branches, then picks the branch for each stop and the stop order with the shortest total drive time. Turn on **Keep my order** to lock the whole order so it only picks branches, or set one stop to **First** or **Last** and let it order the rest. You get total minutes and miles, each leg, **Open in Google Maps** and **Open in Apple Maps** buttons with every stop filled in, and **Share trip**.
 
 Store search, geocoding and branch and order choice come from the provider named by `MAP_PROVIDER`: Geoapify on OpenStreetMap data (`geoapify`, set in `functions/.env`) or Google Maps Platform (`google`, the code default). With Geoapify, the winning route is then timed with one Google computeRoutes call so the minutes shown are Google's. See `docs/map_api_options.md` for prices and terms and `docs/provider_comparison.md` for a side-by-side run.
 
@@ -12,12 +12,14 @@ Store search, geocoding and branch and order choice come from the provider named
 firebase.json, .firebaserc, firestore.rules, firestore.indexes.json
 functions/            Cloud Functions (2nd gen, Node.js 24, TypeScript)
   src/config.ts         all constants and cost notes
-  src/index.ts          callables: find_best_route, get_usage; MAP_PROVIDER param and secrets
+  src/index.ts          callables: find_best_route, get_usage, reverse_geocode_location; params and secrets
   src/route_planner.ts  one route with any provider; cache, timing and per-step stats are passed in
   src/route_timing.ts   Google computeRoutes timing of the winning route, padded fallback
   src/branch_cache.ts   branch_cache keys, expiry and the Firestore and in-memory caches
   src/validation.ts     input checks                         (pure)
-  src/optimizer.ts      tries every order x branch combo      (pure)
+  src/store_aliases.ts  typed chain names -> canonical name and brand:wikidata ID (pure)
+  src/reverse_geocode.ts  GPS fix -> street address (Geoapify reverse geocoding)
+  src/optimizer.ts      tries every allowed order x branch combo (pure)
   src/matrix_plan.ts    which drive-time pairs to ask for, grouped into the cheapest requests (pure)
   src/branch_selection.ts  closed-place filter, detour ranking, search radius (pure)
   src/maps_link.ts      Google Maps and Apple Maps directions URLs (pure)
@@ -31,6 +33,9 @@ functions/            Cloud Functions (2nd gen, Node.js 24, TypeScript)
   test/*.test.ts        Vitest tests (no network); test/fixtures/ holds recorded Geoapify responses
 web/                  Vite + TypeScript, no UI framework
   index.html, src/main.ts, src/firebase_client.ts, src/ui.ts, src/styles.css
+  src/location.ts       precise GPS fix and the accuracy message   (no DOM)
+  src/stop_positions.ts Any / First / Last picks                   (pure)
+  test/*.test.ts        Vitest tests (fake geolocation and timers)
   public/manifest.webmanifest, public/sw.js, public/icons/
   icons/*.svg + scripts/generate_icons.mjs   (npm run icons rebuilds the PNGs)
 ```
@@ -80,11 +85,11 @@ Saved homes: with Google the browser keeps the Google place ID; with Geoapify it
 ## Test and build
 
 ```sh
-cd functions && npm test && npm run build
-cd ../web && npm run build
+cd functions && npm test && npm run typecheck:test && npm run build
+cd ../web && npm test && npm run build
 ```
 
-The web app has no unit tests; `npm run build` type-checks it.
+All network calls are mocked. `web` `npm run build` type-checks `src` and `test`.
 
 ## Compare providers (`npm run compare`)
 
@@ -147,15 +152,35 @@ The card falls back to Geoapify's times x `GEOAPIFY_TIME_FACTOR`, shown as "abou
 
 A Google failure never fails the search. With `MAP_PROVIDER=google` no extra call is made: Google's own matrix times are shown.
 
+## Store names
+
+Typed names are matched with case, accents, apostrophes, periods, hyphens, `&` and spacing ignored on both sides, so `kohls` = `Kohl's`, `tj maxx` = `T.J. Maxx` and `chick fil a` = `Chick-fil-A`. A place matches on its name or on the OpenStreetMap `brand` tag Geoapify returns in `properties.datasource.raw`; for a known chain, a matching `brand:wikidata` ID also counts.
+
+Geoapify's own name filter is literal (`kohls` finds nothing), so `functions/src/store_aliases.ts` maps common typed forms to the canonical chain name that is sent instead: Kohl's, Trader Joe's, Lowe's, Sam's Club, BJ's, Macy's, Dick's Sporting Goods, McDonald's, Wendy's, Chick-fil-A, T.J. Maxx, HomeGoods, Bath & Body Works, Barnes & Noble, CVS, Walgreens and Walmart (`walmart supercenter` goes as `Walmart`). Each entry also has the chain's Wikidata ID. Unknown names are sent as typed. To add a chain, add a line there; the test checks that no typed form points at two chains.
+
+If a store still isn't found, the error names it: "Couldn't find kohls near your route. Check the spelling and try again."
+
 ## Branch cache (Firestore `branch_cache`)
 
-Before searching for a store, the function checks `branch_cache/{key}`. The key is the provider, the normalized store name (lowercase, punctuation and extra spaces removed), the search center rounded to 2 decimal places (about 1 km) and the search radius (rounded to the nearest km). Each entry stores the branch list (name, address, lat, lon, provider id) and `expires_at`:
+Before searching for a store, the function checks `branch_cache/{key}`. The key is a version (`v2`), the provider, the normalized canonical store name (lowercase, punctuation and extra spaces removed), the search center rounded to 2 decimal places (about 1 km) and the search radius (rounded to the nearest km). Each entry stores the branch list (name, address, lat, lon, provider id) and `expires_at`:
 - 30 days out when branches were found,
 - 1 day out when none were, so a store that isn't nearby doesn't run the slow search every time.
 
-Entries past `expires_at` are ignored. Only Geoapify results are cached: Google's terms allow caching place IDs and coordinates, not names and addresses. Cache errors never fail a search.
+Entries past `expires_at` are ignored. Bump `BRANCH_CACHE_KEY_VERSION` in `branch_cache.ts` when matching changes: `v2` (2026-12-06) made every entry saved before the store-name fix unreachable, including the empty result cached for "kohls". Only Geoapify results are cached: Google's terms allow caching place IDs and coordinates, not names and addresses. Cache errors never fail a search.
 
 **Optional cleanup:** old entries are ignored but not deleted. To delete them automatically, add a Firestore TTL policy on the `branch_cache` collection group, field `expires_at` (Firebase console > Firestore > TTL, or `gcloud firestore fields ttls update expires_at --collection-group=branch_cache --enable-ttl`).
+
+## Use my location
+
+**Use my location** asks the browser for one high-accuracy fix (`enableHighAccuracy: true`, `maximumAge: 0`, 10 s timeout). If it's worse than 100 m, it keeps listening with `watchPosition` for up to 8 seconds (stopping early at 100 m or better), uses the best fix and clears the watch. The search uses those coordinates.
+
+The fix is then turned into a street address by the `reverse_geocode_location` callable (Geoapify `/v1/geocode/reverse`, server-side so the key never reaches the browser) and put in the start field, where you can check and edit it. Editing the field switches the start to the typed address. The lookup needs sign-in, doesn't count as a search, costs 1 Geoapify credit and is capped app-wide at `REVERSE_GEOCODE_DAILY_CAP = 500` a day (`usage_daily/{YYYY-MM-DD}.reverse_geocode_calls`); past the cap or when signed out the field stays empty and the GPS position is still used.
+
+Under the field: "Accurate to about X m". Above 500 m it also says "Your location looks rough. Type your address or turn on Precise Location for this browser." (on iPhone: Settings > Privacy & Security > Location Services > Safari Websites > Precise Location). If permission is denied, the app says so and leaves the field for typing.
+
+## Stop positions
+
+Each stop (when there are 2 or more) has a picker: **Any** (default), **First** or **Last**. Only one stop can be First and one Last; picking First on another stop moves the lock. **Keep my order** still locks everything and disables the pickers. The optimizer only tries orders that respect the locks, and `matrix_plan.ts` skips drive-time pairs no allowed order needs (for 3 stops x 2 branches: 36 pairs unlocked, 22 with a First lock, 12 with First and Last). The result card shows 🔒 on locked stops, and the Google Maps, Apple Maps and shared links follow the locked order. The picks are kept with the stops in the sign-in snapshot (sessionStorage); stops aren't saved anywhere else.
 
 ## While a search runs
 
@@ -167,7 +192,7 @@ Each search writes one structured log line ("Search timing") with `geocode_ms`, 
 
 - `usage/{uid}`: `{ month_key: "YYYY-MM" (UTC), search_count, updated_at }`. A new month resets the count.
 - `app_usage/{YYYY-MM-DD}`: `{ search_count }` for the whole app per UTC day.
-- `usage_daily/{YYYY-MM-DD}`: `{ google_timing_calls }`, Google route timings per UTC day.
+- `usage_daily/{YYYY-MM-DD}`: `{ google_timing_calls, reverse_geocode_calls }`, Google route timings and street-address lookups per UTC day.
 - `branch_cache/{key}`: found branches, see above.
 - A search is reserved in a transaction before Google is called. If anything fails afterwards, the user's monthly search is refunded; the daily app count is not, because Google was still called.
 - Firestore rules let a signed-in user read only `usage/{uid}` and `users/{uid}`. Clients can't write anywhere or read `app_usage`, `usage_daily` or `branch_cache`; only the functions use them, through the Admin SDK.

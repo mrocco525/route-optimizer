@@ -9,6 +9,7 @@ import { build_apple_maps_url, build_maps_url, type MapsDestination, type MapsLi
 import { needed_pairs, pair_key, plan_matrix_requests } from "./matrix_plan";
 import { find_best_plan, type PlannedLeg } from "./optimizer";
 import type { BranchSearchPath, MapProvider, MatrixPoint } from "./providers/types";
+import { canonical_store_name } from "./store_aliases";
 import { pad_seconds, type RouteTimer, type TimingFallbackReason, type TimingOutcome } from "./route_timing";
 import type { LatLng, LegCost, Place, RouteRequest, RouteResult, TimingSource } from "./types";
 
@@ -144,6 +145,7 @@ async function plan_route_inner(
   clock: () => number,
 ): Promise<PlannedRoute> {
   const { start, end, stops, keep_order } = route_request;
+  const positions = stops.map((_, index) => route_request.stop_positions?.[index] ?? "any");
   const elapsed = (since: number) => Math.round(clock() - since);
 
   // Step 4: resolve a typed start and end at the same time. A typed end is biased to a GPS start.
@@ -188,14 +190,16 @@ async function plan_route_inner(
 
   const find_stop = async (stop: string, stop_index: number): Promise<Place[]> => {
     const search_started = clock();
-    const key = { provider: provider.provider_name, store: stop, center, radius_m: radius_meters };
+    // "kohls" is searched as "Kohl's" (store_aliases.ts); unknown names go as typed.
+    const search_name = canonical_store_name(stop);
+    const key = { provider: provider.provider_name, store: search_name, center, radius_m: radius_meters };
     let places: Place[] | null = null;
     let path: StopSearchStats["path"] = "cache";
     if (cache) {
       places = await cache.get(key).catch(() => null);
     }
     if (places === null) {
-      const found = await provider.find_branches(stop, center, radius_meters, limit);
+      const found = await provider.find_branches(search_name, center, radius_meters, limit);
       places = found.places;
       path = found.path;
       if (cache) {
@@ -210,7 +214,10 @@ async function plan_route_inner(
   const branch_nodes_per_stop: BranchNode[][] = stop_results.map((places, stop_index) => {
     const branches = select_branches(places, start_location, end_location);
     if (branches.length === 0) {
-      throw new HttpsError("not-found", `Couldn't find ${stops[stop_index]} near your route`);
+      throw new HttpsError(
+        "not-found",
+        `Couldn't find ${stops[stop_index]} near your route. Check the spelling and try again.`,
+      );
     }
     return branches.map((place, branch_index) => ({
       id: `stop_${stop_index}_branch_${branch_index}`,
@@ -243,6 +250,7 @@ async function plan_route_inner(
     END_NODE_ID,
     branch_nodes_per_stop.map((nodes) => ({ branch_ids: nodes.map((node) => node.id) })),
     keep_order,
+    positions,
   );
   const request_plans = plan_matrix_requests(pairs, provider.matrix_billing);
   stats.matrix_requests = request_plans.length;
@@ -263,6 +271,7 @@ async function plan_route_inner(
     stops: stops.map((query, stop_index) => ({ query, branches: branch_nodes_per_stop[stop_index] })),
     leg_cost: (from_id, to_id) => legs.get(pair_key(from_id, to_id)) ?? null,
     keep_order,
+    positions,
   });
   if (!plan) {
     throw new HttpsError("not-found", "Couldn't find a drivable route between your start, stops and end.");
@@ -339,6 +348,8 @@ async function plan_route_inner(
       name: branch.place.name,
       address: branch.place.address,
       place_id: google_id(provider, branch.place),
+      position: positions[branch.stop_index],
+      locked: keep_order || positions[branch.stop_index] !== "any",
     })),
     legs: plan.legs.map((leg, index) => ({
       from_label: label_of(leg.from_id),

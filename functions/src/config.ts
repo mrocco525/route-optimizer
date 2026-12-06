@@ -128,6 +128,14 @@ export const ROUTE_MATRIX_FIELD_MASK = "originIndex,destinationIndex,duration,di
 export const GEOAPIFY_GEOCODE_URL = "https://api.geoapify.com/v1/geocode/search";
 export const GEOAPIFY_PLACES_URL = "https://api.geoapify.com/v2/places";
 export const GEOAPIFY_ROUTE_MATRIX_URL = "https://api.geoapify.com/v1/routematrix";
+export const GEOAPIFY_REVERSE_GEOCODE_URL = "https://api.geoapify.com/v1/geocode/reverse";
+
+/**
+ * "Use my location" street-address lookups (1 Geoapify credit each) per UTC day for the whole
+ * app. They don't count as searches. Past the cap the start field stays blank and the GPS
+ * position is still used.
+ */
+export const REVERSE_GEOCODE_DAILY_CAP = 500;
 
 /**
  * Geoapify place categories searched for stops. Broad parents ("commercial,service") with a name

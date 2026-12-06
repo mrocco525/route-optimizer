@@ -11,10 +11,15 @@ export type StartInput = { kind: "coords"; lat: number; lng: number } | { kind: 
 
 export type EndInput = { kind: "text"; text: string } | { kind: "place_id"; place_id: string; label: string };
 
+/** Where a stop must fall in the route: anywhere, first or last. */
+export type StopPosition = "any" | "first" | "last";
+
 export interface RouteRequest {
   start: StartInput;
   end: EndInput;
   stops: string[];
+  /** Aligned with stops; missing means all "any". At most one "first" and one "last". keep_order overrides it. */
+  stop_positions?: StopPosition[];
   keep_order: boolean;
 }
 
@@ -25,6 +30,9 @@ export interface Place {
   address: string;
   location: LatLng | null;
   business_status: string | null;
+  /** OpenStreetMap brand and brand:wikidata, when the provider returns them. Used only for matching. */
+  brand?: string | null;
+  brand_wikidata?: string | null;
 }
 
 export interface LegCost {
@@ -45,6 +53,10 @@ export interface StopInOrder {
   address: string;
   /** Google place ID, or null for providers without one. */
   place_id: string | null;
+  /** The lock the user set on this stop. */
+  position: StopPosition;
+  /** True when this stop's place in the order was fixed: a first/last lock, or keep_order. */
+  locked: boolean;
 }
 
 /** One piece of attribution text; url makes it a link. */

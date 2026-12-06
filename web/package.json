@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "icons": "node scripts/generate_icons.mjs"
+    "icons": "node scripts/generate_icons.mjs",
+    "test": "vitest run"
   },
   "dependencies": {
     "firebase": "^13.4.0"
@@ -14,6 +15,7 @@
   "devDependencies": {
     "sharp": "^0.35.6",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   }
 }

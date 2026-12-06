@@ -13,16 +13,24 @@ import {
   DEFAULT_MAP_PROVIDER,
   GOOGLE_SIGN_IN_PROVIDER,
   REGION,
+  REVERSE_GEOCODE_DAILY_CAP,
   type ProviderName,
 } from "./config";
 import { MapApiError } from "./map_api_error";
 import { create_provider, free_searches_for, parse_provider_name } from "./providers/select_provider";
 import type { MapProvider } from "./providers/types";
+import { reverse_geocode, type ReverseGeocodeResult } from "./reverse_geocode";
 import { new_search_stats, plan_route } from "./route_planner";
 import { create_google_route_timer, parse_time_factor } from "./route_timing";
 import type { RouteRequest, RouteResult, UsageSummary } from "./types";
-import { create_firestore_timing_counter, get_usage_summary, refund_search, reserve_search } from "./usage_limits";
-import { validate_route_request, ValidationError } from "./validation";
+import {
+  create_firestore_daily_counter,
+  create_firestore_timing_counter,
+  get_usage_summary,
+  refund_search,
+  reserve_search,
+} from "./usage_limits";
+import { validate_lat_lng, validate_route_request, ValidationError } from "./validation";
 
 initializeApp();
 
@@ -148,6 +156,7 @@ export const find_best_route = onCall(
         provider: provider_name,
         stops: route_request.stops.length,
         keep_order: route_request.keep_order,
+        stop_positions: route_request.stop_positions,
         geocode_ms: stats.geocode_ms,
         stop_searches: stats.stops.map((stop) => ({
           store_search_ms: stop.store_search_ms,
@@ -178,5 +187,48 @@ export const get_usage = onCall(
   async (request): Promise<UsageSummary> => {
     const uid = require_google_user(request);
     return get_usage_summary(getFirestore(), uid, free_searches_for(active_provider_name()));
+  },
+);
+
+/**
+ * The street address for a "Use my location" fix, shown in the start field. Geoapify reverse
+ * geocoding through the server so the key never reaches the browser. Not counted as a search;
+ * capped per UTC day for the whole app (REVERSE_GEOCODE_DAILY_CAP). Coordinates aren't logged.
+ */
+export const reverse_geocode_location = onCall(
+  {
+    region: REGION,
+    secrets: [GEOAPIFY_API_KEY],
+    timeoutSeconds: 20,
+    memory: "256MiB",
+    maxInstances: 10,
+  },
+  async (request): Promise<ReverseGeocodeResult> => {
+    require_google_user(request);
+    let location;
+    try {
+      location = validate_lat_lng(request.data);
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        throw new HttpsError("invalid-argument", error.message);
+      }
+      throw error;
+    }
+    const db = getFirestore();
+    const allowed = await create_firestore_daily_counter(db, "reverse_geocode_calls", REVERSE_GEOCODE_DAILY_CAP).reserve();
+    if (!allowed) {
+      return { address: null };
+    }
+    try {
+      return await reverse_geocode(GEOAPIFY_API_KEY.value(), location);
+    } catch (error) {
+      if (error instanceof MapApiError) {
+        throw new HttpsError("unavailable", "Couldn't look up your street address. Type it instead.");
+      }
+      logger.error("Unexpected error in reverse_geocode_location", {
+        error: error instanceof Error ? error.stack : String(error),
+      });
+      throw new HttpsError("internal", "Something went wrong. Please try again.");
+    }
   },
 );

@@ -1,6 +1,7 @@
 // DOM rendering helpers. No Firebase calls here.
 
 import type { RouteResult, UsageSummary } from "./firebase_client";
+import { STOP_POSITION_LABELS, type StopPosition } from "./stop_positions";
 
 export const MAX_STOPS = 3;
 const SHARE_STATUS_MS = 3000;
@@ -71,6 +72,31 @@ export interface StopHandlers {
   on_input: (index: number, value: string) => void;
   on_remove: (index: number) => void;
   on_move: (index: number, direction: -1 | 1) => void;
+  on_position: (index: number, position: StopPosition) => void;
+}
+
+export interface StopListOptions {
+  positions: readonly StopPosition[];
+  /** Keep my order locks every stop, so the pickers are disabled. */
+  keep_order: boolean;
+}
+
+/** Any / First / Last for one stop. Hidden with a single stop, where it means nothing. */
+function position_picker(index: number, stop_count: number, options: StopListOptions, handlers: StopHandlers): HTMLSelectElement {
+  const select = create_element("select", "position_select");
+  select.id = `stop_position_${index}`;
+  select.setAttribute("aria-label", `Position of stop ${index + 1}`);
+  for (const position of ["any", "first", "last"] as const) {
+    const option = create_element("option", undefined, STOP_POSITION_LABELS[position]);
+    option.value = position;
+    select.append(option);
+  }
+  select.value = options.positions[index] ?? "any";
+  select.hidden = stop_count < 2;
+  select.disabled = options.keep_order;
+  select.title = options.keep_order ? "Keep my order is on: every stop stays where it is" : "Where this stop goes in the route";
+  select.addEventListener("change", () => handlers.on_position(index, select.value as StopPosition));
+  return select;
 }
 
 function icon_button(label: string, symbol: string, disabled: boolean, on_click: () => void): HTMLButtonElement {
@@ -83,7 +109,12 @@ function icon_button(label: string, symbol: string, disabled: boolean, on_click:
   return button;
 }
 
-export function render_stops(list: HTMLOListElement, stops: string[], handlers: StopHandlers): void {
+export function render_stops(
+  list: HTMLOListElement,
+  stops: string[],
+  handlers: StopHandlers,
+  options: StopListOptions,
+): void {
   list.replaceChildren(
     ...stops.map((value, index) => {
       const item = create_element("li", "stop_row");
@@ -108,6 +139,7 @@ export function render_stops(list: HTMLOListElement, stops: string[], handlers: 
         icon_button(`Remove stop ${index + 1}`, "✕", stops.length === 1, () => handlers.on_remove(index)),
       );
 
+      controls.prepend(position_picker(index, stops.length, options, handlers));
       item.append(number, input, controls);
       return item;
     }),
@@ -214,8 +246,18 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
   const stops_list = create_element("ol", "result_stops");
   result.stops_in_order.forEach((stop) => {
     const item = create_element("li", "result_stop");
+    const query = create_element("span", "result_stop_query", stop.query);
+    if (stop.locked) {
+      const lock_label =
+        stop.position === "first" ? "Locked first" : stop.position === "last" ? "Locked last" : "Locked in your order";
+      const lock = create_element("span", "result_stop_lock", "🔒");
+      lock.setAttribute("role", "img");
+      lock.setAttribute("aria-label", lock_label);
+      lock.title = lock_label;
+      query.append(" ", lock);
+    }
     item.append(
-      create_element("span", "result_stop_query", stop.query),
+      query,
       create_element("span", "result_stop_name", stop.name),
       create_element("span", "result_stop_address", stop.address),
     );

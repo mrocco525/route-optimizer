@@ -278,3 +278,71 @@ describe("plan_route branch cache", () => {
     expect(route.stops_in_order).toHaveLength(2);
   });
 });
+
+// ---- Store aliases and stop locks ----
+
+describe("plan_route store names", () => {
+  it("sends a known chain by its canonical name and caches it under that name", async () => {
+    BRANCHES["Kohl's"] = [{ ...BRANCHES.Target[1], id: "p_kohls", name: "Kohl's" }];
+    const branch_cache = create_memory_branch_cache();
+    const provider = fake_provider("geoapify");
+    const { route } = await plan_route(provider, { ...REQUEST, stops: ["kohls"] }, { ...OPTIONS, branch_cache });
+    expect(provider.searched).toEqual(["Kohl's"]);
+    expect(route.stops_in_order[0]).toMatchObject({ query: "kohls", name: "Kohl's" });
+
+    const second = fake_provider("geoapify");
+    await plan_route(second, { ...REQUEST, stops: ["Kohl's"] }, { ...OPTIONS, branch_cache });
+    expect(second.searched).toEqual([]);
+  });
+
+  it("names a store it can't find and suggests checking the spelling", async () => {
+    await expect(plan_route(fake_provider("geoapify"), { ...REQUEST, stops: ["Targit"] }, OPTIONS)).rejects.toThrow(
+      "Couldn't find Targit near your route. Check the spelling and try again.",
+    );
+  });
+});
+
+describe("plan_route stop locks", () => {
+  /** The order of Google Maps waypoints and Apple Maps waypoint parameters. */
+  function link_order(route: { maps_url: string; apple_maps_url: string | null }): { google: string[]; apple: string[] } {
+    const google = new URL(route.maps_url).searchParams.get("waypoints")?.split("|") ?? [];
+    const apple = new URL(route.apple_maps_url!).searchParams.getAll("waypoint");
+    return { google, apple };
+  }
+
+  it("follows a First lock in the result, the links and the lock flags", async () => {
+    const free = await plan_route(fake_provider("geoapify"), REQUEST, OPTIONS);
+    const natural = free.route.stops_in_order.map((stop) => stop.query);
+    const forced_first = natural[1];
+
+    const positions = REQUEST.stops.map((stop) => (stop === forced_first ? "first" : "any")) as ("first" | "any")[];
+    const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, stop_positions: positions }, OPTIONS);
+    expect(route.stops_in_order.map((stop) => stop.query)).toEqual([natural[1], natural[0]]);
+    expect(route.stops_in_order.map((stop) => stop.locked)).toEqual([true, false]);
+    expect(route.stops_in_order[0].position).toBe("first");
+    expect(route.total_minutes).toBeGreaterThanOrEqual(free.route.total_minutes);
+
+    const links = link_order(route);
+    expect(links.google[0]).toContain(route.stops_in_order[0].name);
+    expect(links.apple[0]).toContain(route.stops_in_order[0].name);
+    expect(links.google[1]).toContain(route.stops_in_order[1].name);
+  });
+
+  it("follows a Last lock and asks for fewer matrix pairs", async () => {
+    const unlocked = fake_provider("geoapify");
+    await plan_route(unlocked, REQUEST, OPTIONS);
+    const provider = fake_provider("geoapify");
+    const { route } = await plan_route(provider, { ...REQUEST, stop_positions: ["last", "any"] }, OPTIONS);
+    expect(route.stops_in_order.map((stop) => stop.query)).toEqual(["Whole Foods", "Target"]);
+    expect(route.stops_in_order[1]).toMatchObject({ position: "last", locked: true });
+    const pairs = (p: typeof provider) => p.requests.flatMap((r) => r.origins.flatMap((o) => r.destinations.map((d) => `${o.id}>${d.id}`)));
+    expect(new Set(pairs(provider)).size).toBeLessThan(new Set(pairs(unlocked)).size);
+    expect(pairs(provider).some((key) => key.startsWith("start>stop_0"))).toBe(false);
+  });
+
+  it("marks every stop locked with keep_order", async () => {
+    const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, keep_order: true }, OPTIONS);
+    expect(route.stops_in_order.map((stop) => stop.locked)).toEqual([true, true]);
+    expect(route.stops_in_order.map((stop) => stop.position)).toEqual(["any", "any"]);
+  });
+});

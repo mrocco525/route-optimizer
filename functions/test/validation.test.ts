@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validate_route_request, ValidationError } from "../src/validation";
+import { validate_lat_lng, validate_route_request, validate_stop_positions, ValidationError } from "../src/validation";
 
 const VALID = {
   start: { kind: "text", text: "2060 Crown Plaza Dr, Columbus, OH 43235" },
@@ -78,5 +78,35 @@ describe("validate_route_request", () => {
     expect_invalid(null);
     expect_invalid({});
     expect_invalid({ ...VALID, keep_order: "yes" });
+  });
+});
+
+describe("stop positions", () => {
+  it("defaults every stop to any", () => {
+    expect(validate_route_request({ ...VALID, stops: ["Target", "Kohl's"] }).stop_positions).toEqual(["any", "any"]);
+  });
+
+  it("accepts one first and one last", () => {
+    expect(validate_stop_positions(["last", "any", "first"], 3)).toEqual(["last", "any", "first"]);
+    expect(validate_route_request({ ...VALID, stops: ["Target", "Kohl's"], stop_positions: ["first", "any"] }).stop_positions).toEqual([
+      "first",
+      "any",
+    ]);
+  });
+
+  it("rejects two firsts, two lasts, unknown values and the wrong length", () => {
+    expect(() => validate_stop_positions(["first", "first"], 2)).toThrow("Only one stop can be first.");
+    expect(() => validate_stop_positions(["last", "any", "last"], 3)).toThrow("Only one stop can be last.");
+    expect(() => validate_stop_positions(["middle"], 1)).toThrow(ValidationError);
+    expect(() => validate_stop_positions(["any"], 2)).toThrow(ValidationError);
+    expect(() => validate_stop_positions("first", 1)).toThrow(ValidationError);
+  });
+});
+
+describe("validate_lat_lng", () => {
+  it("accepts coordinates and rejects bad ones", () => {
+    expect(validate_lat_lng({ lat: 40.1, lng: -83.05 })).toEqual({ lat: 40.1, lng: -83.05 });
+    expect(() => validate_lat_lng({ lat: 91, lng: 0 })).toThrow(ValidationError);
+    expect(() => validate_lat_lng(null)).toThrow(ValidationError);
   });
 });

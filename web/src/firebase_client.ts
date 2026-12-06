@@ -13,6 +13,7 @@ import {
   type User,
 } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import type { StopPosition } from "./stop_positions";
 
 export const FUNCTIONS_REGION = "us-central1";
 const EMULATOR_HOST = "127.0.0.1";
@@ -51,6 +52,8 @@ export interface RouteRequest {
   start: StartInput;
   end: EndInput;
   stops: string[];
+  /** Aligned with stops: Any, First or Last. At most one First and one Last. */
+  stop_positions: StopPosition[];
   keep_order: boolean;
 }
 
@@ -69,7 +72,15 @@ export interface RouteResult {
   total_minutes: number;
   total_miles: number;
   timing_source: TimingSource;
-  stops_in_order: { query: string; name: string; address: string; place_id: string | null }[];
+  stops_in_order: {
+    query: string;
+    name: string;
+    address: string;
+    place_id: string | null;
+    position: StopPosition;
+    /** A First/Last lock, or keep_order. */
+    locked: boolean;
+  }[];
   legs: { from_label: string; to_label: string; minutes: number; miles: number }[];
   maps_url: string;
   apple_maps_url: string | null;
@@ -155,6 +166,11 @@ const find_best_route_callable = httpsCallable<RouteRequest, RouteResult>(functi
   timeout: 70_000,
 });
 const get_usage_callable = httpsCallable<void, UsageSummary>(functions, "get_usage", { timeout: 20_000 });
+const reverse_geocode_callable = httpsCallable<{ lat: number; lng: number }, { address: string | null }>(
+  functions,
+  "reverse_geocode_location",
+  { timeout: 15_000 },
+);
 
 export async function find_best_route(request: RouteRequest): Promise<RouteResult> {
   const result = await find_best_route_callable(request);
@@ -164,4 +180,10 @@ export async function find_best_route(request: RouteRequest): Promise<RouteResul
 export async function get_usage(): Promise<UsageSummary> {
   const result = await get_usage_callable();
   return result.data;
+}
+
+/** The street address for a GPS fix, looked up server-side. Not counted as a search. */
+export async function reverse_geocode_location(lat: number, lng: number): Promise<string | null> {
+  const result = await reverse_geocode_callable({ lat, lng });
+  return result.data.address;
 }

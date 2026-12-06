@@ -313,6 +313,15 @@ input {
   font-weight: 600;
 }
 
+.location_warning {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--color_error_bg);
+  color: var(--color_error_text);
+  font-size: 0.9rem;
+}
+
 /* ---- Stops ---- */
 
 .stops_list {
@@ -354,8 +363,24 @@ input {
 .stop_controls {
   grid-area: controls;
   display: flex;
+  align-items: center;
   gap: 6px;
   justify-content: flex-end;
+}
+
+.position_select {
+  min-height: var(--tap);
+  padding: 0 8px;
+  border: 1px solid var(--color_border);
+  border-radius: 10px;
+  background: var(--color_surface);
+  color: var(--color_text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.position_select:disabled {
+  opacity: 0.5;
 }
 
 @media (min-width: 420px) {
@@ -542,6 +567,10 @@ input {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+.result_stop_lock {
+  text-transform: none;
 }
 
 .result_stop_query {

@@ -332,4 +332,40 @@ describe("create_geoapify_provider", () => {
     expect(JSON.stringify(logged)).toContain(`${MAP_TIMEOUT_MS} ms`);
     expect(JSON.stringify(logged)).not.toContain(API_KEY);
   });
+
+  // ---- Brand fields and store aliases ----
+
+  it("keeps places whose OpenStreetMap brand or brand:wikidata matches, even when the name doesn't", async () => {
+    responses.push(
+      json_response({
+        type: "FeatureCollection",
+        features: [
+          { properties: { place_id: "k1", name: "Kohls", lat: 40.06, lon: -83.1, datasource: { raw: { brand: "Kohl's" } } } },
+          { properties: { place_id: "k2", name: "Store #812", lat: 40.2, lon: -83.3, datasource: { raw: { "brand:wikidata": "Q967265" } } } },
+          { properties: { place_id: "x1", name: "Kohl's Optical", lat: 40.07, lon: -83.2, datasource: { raw: { brand: "Optical World" } } } },
+        ],
+      }),
+    );
+    const result = await create_geoapify_provider(API_KEY).find_branches("Kohl's", { lat: 40.05, lng: -83.1 }, 30000, 20);
+    expect(result.places.map((place) => place.id)).toEqual(["k1", "k2"]);
+    expect(result.places[0]).toMatchObject({ brand: "Kohl's" });
+    expect(result.places[1]).toMatchObject({ brand_wikidata: "Q967265" });
+    expect(calls[0].url.searchParams.get("name")).toBe("Kohl's");
+  });
+});
+
+describe("to_geoapify_place brand fields", () => {
+  it("reads brand and brand:wikidata from datasource.raw, and leaves them out when missing", () => {
+    const place = to_geoapify_place({
+      place_id: "t1",
+      name: "T.J. Maxx",
+      lat: 40,
+      lon: -83,
+      datasource: { raw: { brand: " T.J. Maxx ", "brand:wikidata": "Q10860683" } },
+    });
+    expect(place).toMatchObject({ brand: "T.J. Maxx", brand_wikidata: "Q10860683" });
+    const plain = to_geoapify_place({ place_id: "t2", name: "Corner Shop", lat: 40, lon: -83 });
+    expect(plain?.brand).toBeUndefined();
+    expect(plain?.brand_wikidata).toBeUndefined();
+  });
 });

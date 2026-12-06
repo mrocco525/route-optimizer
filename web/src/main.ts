@@ -6,6 +6,7 @@ import {
   find_best_route,
   finish_redirect_sign_in,
   get_usage,
+  reverse_geocode_location,
   sign_in_with_google,
   sign_out_user,
   watch_auth_state,
@@ -25,16 +26,13 @@ import {
   show_message,
   show_search_status,
 } from "./ui";
+import { accuracy_message, get_precise_fix, LocationFailure, type Fix } from "./location";
+import { clean_stop_positions, set_stop_position, type StopPosition } from "./stop_positions";
 
 const HOME_STORAGE_KEY = "route_optimizer_home";
 const PENDING_SEARCH_KEY = "route_optimizer_pending_search";
-const GEOLOCATION_TIMEOUT_MS = 10_000;
 
-interface Coords {
-  lat: number;
-  lng: number;
-  accuracy: number;
-}
+type Coords = Fix;
 
 /** Only the label the user typed and the place ID the server returned. No coordinates or other map data. */
 interface SavedHome {
@@ -47,6 +45,7 @@ interface FormSnapshot {
   start_text: string;
   start_coords: Coords | null;
   stops: string[];
+  stop_positions: StopPosition[];
   keep_order: boolean;
   end_text: string;
   use_home: boolean;
@@ -61,6 +60,7 @@ const use_location_button = get_element<HTMLButtonElement>("use_location_button"
 const location_status = get_element<HTMLDivElement>("location_status");
 const location_text = get_element<HTMLSpanElement>("location_text");
 const clear_location_button = get_element<HTMLButtonElement>("clear_location_button");
+const location_warning = get_element<HTMLParagraphElement>("location_warning");
 const stops_list = get_element<HTMLOListElement>("stops_list");
 const add_stop_button = get_element<HTMLButtonElement>("add_stop_button");
 const keep_order_toggle = get_element<HTMLInputElement>("keep_order_toggle");
@@ -81,6 +81,12 @@ let current_user: User | null = null;
 let current_usage: UsageSummary | null = null;
 let start_coords: Coords | null = null;
 let stops: string[] = [""];
+/** Any / First / Last for each stop, aligned with stops. */
+let stop_positions: StopPosition[] = ["any"];
+/** Shown after the accuracy line: address lookup progress or why there's no address. */
+let address_note: string | null = null;
+/** Bumped on every lookup so a slow, stale answer is ignored. */
+let address_lookup_id = 0;
 let use_home = false;
 let searching = false;
 
@@ -128,14 +134,21 @@ function refresh_stops(focus_index?: number): void {
     },
     on_remove: (index) => {
       stops.splice(index, 1);
+      stop_positions.splice(index, 1);
       refresh_stops(Math.min(index, stops.length - 1));
     },
     on_move: (index, direction) => {
       const target = index + direction;
       [stops[index], stops[target]] = [stops[target], stops[index]];
+      [stop_positions[index], stop_positions[target]] = [stop_positions[target], stop_positions[index]];
       refresh_stops(target);
     },
-  });
+    on_position: (index, position) => {
+      stop_positions = set_stop_position(stop_positions, index, position);
+      refresh_stops();
+      document.getElementById(`stop_position_${index}`)?.focus();
+    },
+  }, { positions: stop_positions, keep_order: keep_order_toggle.checked });
   add_stop_button.hidden = stops.length >= MAX_STOPS;
   if (focus_index !== undefined) {
     document.getElementById(`stop_input_${focus_index}`)?.focus();
@@ -150,11 +163,15 @@ function refresh_keep_order_hint(): void {
 
 function refresh_location(): void {
   if (start_coords) {
-    location_text.textContent = `Using your location (±${Math.round(start_coords.accuracy)} m)`;
+    const message = accuracy_message(start_coords.accuracy);
+    location_text.textContent = address_note ? `${message.text} · ${address_note}` : message.text;
     location_status.hidden = false;
+    location_warning.textContent = message.warning ?? "";
+    location_warning.hidden = message.warning === null;
     use_location_button.setAttribute("aria-pressed", "true");
   } else {
     location_status.hidden = true;
+    location_warning.hidden = true;
     use_location_button.setAttribute("aria-pressed", "false");
   }
 }
@@ -202,6 +219,7 @@ function snapshot_form(): FormSnapshot {
     start_text: start_input.value,
     start_coords,
     stops: [...stops],
+    stop_positions: [...stop_positions],
     keep_order: keep_order_toggle.checked,
     end_text: end_input.value,
     use_home,
@@ -213,6 +231,7 @@ function restore_form(snapshot: FormSnapshot): void {
   start_input.value = snapshot.start_text ?? "";
   start_coords = snapshot.start_coords ?? null;
   stops = Array.isArray(snapshot.stops) && snapshot.stops.length > 0 ? snapshot.stops.slice(0, MAX_STOPS) : [""];
+  stop_positions = clean_stop_positions(snapshot.stop_positions, stops.length);
   keep_order_toggle.checked = Boolean(snapshot.keep_order);
   end_input.value = snapshot.end_text ?? "";
   use_home = Boolean(snapshot.use_home) && load_home() !== null;
@@ -251,6 +270,7 @@ function build_request(): RouteRequest | null {
     start: start_coords ? { kind: "coords", lat: start_coords.lat, lng: start_coords.lng } : { kind: "text", text: start_text },
     end: use_home && home ? { kind: "place_id", place_id: home.place_id, label: home.label } : { kind: "text", text: end_text },
     stops: trimmed_stops,
+    stop_positions: [...stop_positions],
     keep_order: keep_order_toggle.checked,
   };
 }
@@ -375,11 +395,15 @@ sign_out_button.addEventListener("click", () => {
 add_stop_button.addEventListener("click", () => {
   if (stops.length < MAX_STOPS) {
     stops.push("");
+    stop_positions.push("any");
     refresh_stops(stops.length - 1);
   }
 });
 
-keep_order_toggle.addEventListener("change", refresh_keep_order_hint);
+keep_order_toggle.addEventListener("change", () => {
+  refresh_keep_order_hint();
+  refresh_stops();
+});
 
 start_input.addEventListener("input", () => {
   if (start_coords && start_input.value.trim()) {
@@ -390,39 +414,78 @@ start_input.addEventListener("input", () => {
 
 clear_location_button.addEventListener("click", () => {
   start_coords = null;
+  address_note = null;
+  address_lookup_id += 1;
+  start_input.value = "";
   refresh_location();
   start_input.focus();
 });
 
-use_location_button.addEventListener("click", () => {
-  clear_message();
-  if (!("geolocation" in navigator)) {
-    show_message("This browser can't share your location. Type a start address instead.");
+/** Puts the fix's street address in the start field so it can be seen and edited. */
+async function fill_start_address(fix: Coords): Promise<void> {
+  if (!current_user) {
+    address_note = "Sign in to see your street address here.";
+    refresh_location();
     return;
   }
+  address_lookup_id += 1;
+  const lookup = address_lookup_id;
+  address_note = "Looking up your street address…";
+  refresh_location();
+  let note: string | null;
+  try {
+    const address = await reverse_geocode_location(fix.lat, fix.lng);
+    if (address && !start_input.value.trim()) {
+      start_input.value = address;
+    }
+    note = address ? null : "No street address found; your GPS position will be used.";
+  } catch {
+    note = "Couldn't look up your street address; your GPS position will be used.";
+  }
+  // The user typed, cleared or asked again while we waited.
+  if (lookup !== address_lookup_id || start_coords !== fix) {
+    return;
+  }
+  address_note = note;
+  refresh_location();
+}
+
+const LOCATION_FAILURE_MESSAGES: Record<LocationFailure["kind"], string> = {
+  denied: "Location permission is denied for this site. Type your start address instead.",
+  unavailable: "Couldn't find your location. Type a start address instead.",
+  timeout: "Finding your location took too long. Try again or type a start address.",
+  unsupported: "This browser can't share your location. Type a start address instead.",
+};
+
+async function use_my_location(): Promise<void> {
+  clear_message();
   use_location_button.disabled = true;
-  navigator.geolocation.getCurrentPosition(
-    (position) => {
-      use_location_button.disabled = false;
-      start_coords = {
-        lat: position.coords.latitude,
-        lng: position.coords.longitude,
-        accuracy: position.coords.accuracy,
-      };
-      start_input.value = "";
-      refresh_location();
-    },
-    (error) => {
-      use_location_button.disabled = false;
-      const messages: Record<number, string> = {
-        1: "Location permission is off. Allow it in your browser settings or type a start address.",
-        2: "Couldn't find your location. Type a start address instead.",
-        3: "Finding your location took too long. Try again or type a start address.",
-      };
-      show_message(messages[error.code] ?? messages[2]);
-    },
-    { enableHighAccuracy: true, timeout: GEOLOCATION_TIMEOUT_MS, maximumAge: 60_000 },
-  );
+  address_lookup_id += 1;
+  location_text.textContent = "Finding your location…";
+  location_status.hidden = false;
+  location_warning.hidden = true;
+  try {
+    const fix = await get_precise_fix("geolocation" in navigator ? navigator.geolocation : undefined);
+    start_coords = fix;
+    start_input.value = "";
+    address_note = null;
+    refresh_location();
+    use_location_button.disabled = false;
+    await fill_start_address(fix);
+  } catch (error) {
+    start_coords = null;
+    address_note = null;
+    refresh_location();
+    const kind = error instanceof LocationFailure ? error.kind : "unavailable";
+    show_message(LOCATION_FAILURE_MESSAGES[kind]);
+    start_input.focus();
+  } finally {
+    use_location_button.disabled = false;
+  }
+}
+
+use_location_button.addEventListener("click", () => {
+  void use_my_location();
 });
 
 use_home_button.addEventListener("click", () => {

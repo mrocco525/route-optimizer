@@ -3,7 +3,7 @@
 // With at most 3 stops and 2 branches per stop there are at most 3! x 2^3 = 48 plans,
 // so trying every plan is instant and always finds the true optimum for the matrix we have.
 
-import type { LegCost } from "./types";
+import type { LegCost, StopPosition } from "./types";
 
 export interface BranchOption {
   /** Unique node ID used with leg_cost. */
@@ -23,6 +23,8 @@ export interface OptimizerInput<T extends BranchOption> {
   stops: StopOptions<T>[];
   leg_cost: LegCostLookup;
   keep_order: boolean;
+  /** Aligned with stops; missing means every stop is "any". */
+  positions?: StopPosition[];
 }
 
 export interface PlannedLeg extends LegCost {
@@ -78,6 +80,21 @@ export function branch_combinations(branch_counts: number[]): number[][] {
   return combos;
 }
 
+/**
+ * The stop orders the user allows: only the listed order with keep_order, otherwise every
+ * permutation with the "first" stop first and the "last" stop last.
+ */
+export function allowed_orders(stop_count: number, positions: readonly StopPosition[] = [], keep_order = false): number[][] {
+  if (keep_order) {
+    return [Array.from({ length: stop_count }, (_, index) => index)];
+  }
+  const first = positions.indexOf("first");
+  const last = positions.indexOf("last");
+  return permutations(stop_count).filter(
+    (order) => (first === -1 || order[0] === first) && (last === -1 || order[order.length - 1] === last),
+  );
+}
+
 function is_better(seconds: number, meters: number, best: { total_seconds: number; total_meters: number } | null): boolean {
   if (best === null) {
     return true;
@@ -89,16 +106,16 @@ function is_better(seconds: number, meters: number, best: { total_seconds: numbe
 }
 
 /**
- * Tries every stop order (only the given order when keep_order) times every combination of one
+ * Tries every allowed stop order (allowed_orders: keep_order and first/last locks) times every combination of one
  * branch per stop. Skips plans with any missing leg. Returns the plan with the lowest total
  * seconds, ties broken by fewer meters, or null when no plan is complete.
  */
 export function find_best_plan<T extends BranchOption>(input: OptimizerInput<T>): OptimizerResult<T> | null {
-  const { start_id, end_id, stops, leg_cost, keep_order } = input;
+  const { start_id, end_id, stops, leg_cost, keep_order, positions = [] } = input;
   if (stops.length === 0) {
     return null;
   }
-  const orders = keep_order ? [stops.map((_, index) => index)] : permutations(stops.length);
+  const orders = allowed_orders(stops.length, positions, keep_order);
   const combos = branch_combinations(stops.map((stop) => stop.branches.length));
 
   let best: OptimizerResult<T> | null = null;

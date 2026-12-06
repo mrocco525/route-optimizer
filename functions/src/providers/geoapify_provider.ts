@@ -22,6 +22,7 @@ import {
 import { MapApiError } from "../map_api_error";
 import { GEOAPIFY_MATRIX_BILLING, pair_key } from "../matrix_plan";
 import type { LatLng, LegCost, Place } from "../types";
+import { brand_wikidata_for } from "../store_aliases";
 import { filter_by_name, merge_same_store } from "./name_matching";
 import type { BranchSearchResult, MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
 
@@ -37,6 +38,14 @@ export interface GeoapifyPlaceProperties {
   address_line2?: string;
   lat?: number;
   lon?: number;
+  /** The raw OpenStreetMap tags, e.g. raw.brand and raw["brand:wikidata"]. */
+  datasource?: { raw?: Record<string, unknown> };
+}
+
+/** A raw OpenStreetMap tag, or undefined when it's missing or blank. */
+function raw_tag(properties: GeoapifyPlaceProperties, tag: string): string | undefined {
+  const value = properties.datasource?.raw?.[tag];
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 interface GeoapifyMatrixCell {
@@ -51,7 +60,7 @@ export function redact_api_key(text: string): string {
   return text.replace(/apiKey=[^&\s"']+/gi, "apiKey=REDACTED");
 }
 
-function strip_country(text: string): string {
+export function strip_country(text: string): string {
   return text.replace(/,\s*United States(?: of America)?$/i, "").trim();
 }
 
@@ -77,6 +86,8 @@ export function to_geoapify_place(properties: GeoapifyPlaceProperties): Place | 
     location: typeof lat === "number" && typeof lon === "number" ? { lat, lng: lon } : null,
     // OpenStreetMap has no open/closed status.
     business_status: null,
+    brand: raw_tag(properties, "brand"),
+    brand_wikidata: raw_tag(properties, "brand:wikidata"),
   };
 }
 
@@ -168,7 +179,7 @@ export class GeoapifyCancelledError extends Error {
   }
 }
 
-async function geoapify_json(url: URL, api_name: string, options: GeoapifyRequestOptions = {}): Promise<unknown> {
+export async function geoapify_json(url: URL, api_name: string, options: GeoapifyRequestOptions = {}): Promise<unknown> {
   const { body, timeout_ms = MAP_TIMEOUT_MS, signal } = options;
   const timeout = AbortSignal.timeout(timeout_ms);
   let response: Response;
@@ -266,6 +277,8 @@ export function create_geoapify_provider(api_key: string): MapProvider {
     },
 
     async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult> {
+      // A known chain also matches on its brand:wikidata tag.
+      const wikidata = brand_wikidata_for(query);
       async function search_places(categories: string, timeout_ms: number, signal?: AbortSignal): Promise<Place[]> {
         const url = url_with_key(GEOAPIFY_PLACES_URL, {
           name: query,
@@ -277,7 +290,7 @@ export function create_geoapify_provider(api_key: string): MapProvider {
         counts.place_search_requests += 1;
         const places = parse_places_response(await geoapify_json(url, "Geoapify Places", { timeout_ms, signal }));
         add_credits(Math.max(1, Math.ceil(places.length / PLACES_PER_CREDIT)));
-        return merge_same_store(filter_by_name(places, query), SAME_STORE_METERS);
+        return merge_same_store(filter_by_name(places, query, wikidata), SAME_STORE_METERS);
       }
 
       async function search_by_address(signal: AbortSignal): Promise<Place[]> {
@@ -285,7 +298,7 @@ export function create_geoapify_provider(api_key: string): MapProvider {
         const in_circle = results.filter(
           (place) => place.location !== null && haversine_meters(center, place.location) <= radius_m,
         );
-        return merge_same_store(filter_by_name(in_circle, query), SAME_STORE_METERS);
+        return merge_same_store(filter_by_name(in_circle, query, wikidata), SAME_STORE_METERS);
       }
 
       // 1. Specific store categories: fast, and covers most chains.

@@ -38,12 +38,18 @@ export function normalize_store_name(store: string): string {
   return normalize_name(store);
 }
 
-/** A Firestore-safe document ID: provider, store name, center rounded to 2 decimals, radius. */
+/**
+ * Bumped when matching changes, so entries saved under the old rules (like the empty result
+ * cached for "kohls" before store_aliases.ts) are never read again.
+ */
+export const BRANCH_CACHE_KEY_VERSION = "v2";
+
+/** A Firestore-safe document ID: version, provider, store name, center rounded to 2 decimals, radius. */
 export function branch_cache_key(parts: BranchCacheKeyParts): string {
   const store = normalize_store_name(parts.store).replace(/ /g, "_");
   const lat = parts.center.lat.toFixed(BRANCH_CACHE_CENTER_DECIMALS);
   const lng = parts.center.lng.toFixed(BRANCH_CACHE_CENTER_DECIMALS);
-  return `${parts.provider}__${store}__${lat}_${lng}__${Math.round(parts.radius_m)}`;
+  return `${BRANCH_CACHE_KEY_VERSION}__${parts.provider}__${store}__${lat}_${lng}__${Math.round(parts.radius_m)}`;
 }
 
 /** 30 days out for found branches, 1 day out for an empty result. */
