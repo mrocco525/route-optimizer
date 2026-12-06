@@ -4,6 +4,7 @@
 //   usage/{uid}            { month_key: "YYYY-MM", search_count, updated_at }
 //   users/{uid}            { plan: "premium" }  (set by hand in the console)
 //   app_usage/{YYYY-MM-DD} { search_count }
+//   usage_daily/{YYYY-MM-DD} { google_timing_calls }  (Google route timings per UTC day)
 
 import { FieldValue, type DocumentData, type Firestore } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
@@ -133,5 +134,36 @@ export async function get_usage_summary(
     resets_on: resets_on(now),
     searches_left: searches_left_for(plan, used, free_searches_per_month),
     free_searches_per_month,
+  };
+}
+
+/** The new google_timing_calls count, or null when `current` already reached `daily_cap`. */
+export function next_timing_count(current: unknown, daily_cap: number): number | null {
+  const count = typeof current === "number" && Number.isFinite(current) && current > 0 ? current : 0;
+  return count >= daily_cap ? null : count + 1;
+}
+
+/**
+ * Counts Google timing calls in usage_daily/{YYYY-MM-DD}.google_timing_calls (UTC day).
+ * reserve() adds one and returns true, or returns false once the day's count reached daily_cap.
+ */
+export function create_firestore_timing_counter(
+  db: Firestore,
+  daily_cap: number,
+  now: () => Date = () => new Date(),
+): { reserve(): Promise<boolean> } {
+  return {
+    reserve: () => {
+      const ref = db.collection("usage_daily").doc(day_key(now()));
+      return db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        const next = next_timing_count(snapshot.get("google_timing_calls"), daily_cap);
+        if (next === null) {
+          return false;
+        }
+        transaction.set(ref, { google_timing_calls: next, updated_at: FieldValue.serverTimestamp() }, { merge: true });
+        return true;
+      });
+    },
   };
 }

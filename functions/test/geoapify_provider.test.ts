@@ -163,8 +163,9 @@ describe("create_geoapify_provider", () => {
   it("searches places by name in a circle and keeps exact name matches only", async () => {
     responses.push(json_response(fixture("geoapify_places_target.json")));
     const provider = create_geoapify_provider(API_KEY);
-    const branches = await provider.find_branches("target", { lat: 40.05, lng: -83.1 }, 15000.4, 20);
-    expect(branches.map((place) => place.id)).toEqual(["51target0001", "51target0002"]);
+    const result = await provider.find_branches("target", { lat: 40.05, lng: -83.1 }, 15000.4, 20);
+    expect(result.path).toBe("category");
+    expect(result.places.map((place) => place.id)).toEqual(["51target0001", "51target0002"]);
     const params = calls[0].url.searchParams;
     expect(`${calls[0].url.origin}${calls[0].url.pathname}`).toBe("https://api.geoapify.com/v2/places");
     expect(params.get("name")).toBe("target");
@@ -175,51 +176,123 @@ describe("create_geoapify_provider", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("retries once with geocoding inside the circle when no name matches", async () => {
-    responses.push(json_response({ type: "FeatureCollection", features: [] }));
-    responses.push(
-      json_response({
-        results: [
-          { place_id: "near", name: "Costco Wholesale", address_line1: "Costco Wholesale", address_line2: "1 Rd, Columbus, OH", lat: 40.06, lon: -83.1 },
-          { place_id: "far", name: "Costco Wholesale", address_line1: "Costco Wholesale", address_line2: "9 Rd, Cleveland, OH", lat: 41.5, lon: -81.7 },
-          { place_id: "other", name: "Costa Coffee", lat: 40.05, lon: -83.1 },
-        ],
-      }),
-    );
+  // ---- The parallel fallback: address lookup and broad category start together ----
+
+  type Responder = (call: Call) => Promise<Response>;
+
+  /** Routes each request by kind: the specific-category search, the broad search or the address lookup. */
+  function route_by_kind(handlers: { category: Responder; broad: Responder; address: Responder }): void {
+    vi.stubGlobal("fetch", (input: URL | string, init: RequestInit) => {
+      const call = { url: new URL(String(input)), init };
+      calls.push(call);
+      if (call.url.pathname === "/v1/geocode/search") {
+        return handlers.address(call);
+      }
+      const categories = call.url.searchParams.get("categories");
+      return categories === GEOAPIFY_BROAD_CATEGORIES ? handlers.broad(call) : handlers.category(call);
+    });
+  }
+
+  /** Never answers until the request is aborted, like a slow broad search. */
+  function hang_until_aborted(call: Call): Promise<Response> {
+    return new Promise((_resolve, reject) => {
+      call.init.signal?.addEventListener("abort", () => {
+        const error = new Error("aborted");
+        error.name = "AbortError";
+        reject(error);
+      });
+    });
+  }
+
+  const empty_places = async () => json_response({ type: "FeatureCollection", features: [] });
+  const COSTCO_NEAR = { place_id: "near", name: "Costco Wholesale", address_line1: "Costco Wholesale", address_line2: "1 Rd, Columbus, OH", lat: 40.06, lon: -83.1 };
+
+  it("takes the address result first and cancels the slow broad search", async () => {
+    route_by_kind({
+      category: empty_places,
+      broad: hang_until_aborted,
+      address: async () =>
+        json_response({
+          results: [
+            COSTCO_NEAR,
+            { place_id: "far", name: "Costco Wholesale", address_line1: "Costco Wholesale", address_line2: "9 Rd, Cleveland, OH", lat: 41.5, lon: -81.7 },
+            { place_id: "other", name: "Costa Coffee", lat: 40.05, lon: -83.1 },
+          ],
+        }),
+    });
     const provider = create_geoapify_provider(API_KEY);
-    const branches = await provider.find_branches("Costco", { lat: 40.05, lng: -83.1 }, 20000, 20);
-    expect(branches.map((place) => place.id)).toEqual(["near"]);
-    expect(calls).toHaveLength(2);
-    const retry = calls[1].url.searchParams;
-    expect(retry.get("text")).toBe("Costco");
-    expect(retry.get("limit")).toBe("5");
-    expect(retry.get("bias")).toBe("proximity:-83.1,40.05");
-    expect(provider.usage()).toMatchObject({ place_search_requests: 1, geocode_requests: 1, credits: 2 });
+    const result = await provider.find_branches("Costco", { lat: 40.05, lng: -83.1 }, 20000, 20);
+    expect(result).toMatchObject({ path: "address" });
+    expect(result.places.map((place) => place.id)).toEqual(["near"]);
+
+    const address = calls.find((call) => call.url.pathname === "/v1/geocode/search")!;
+    expect(address.url.searchParams.get("text")).toBe("Costco");
+    expect(address.url.searchParams.get("limit")).toBe("5");
+    expect(address.url.searchParams.get("bias")).toBe("proximity:-83.1,40.05");
+    const broad = calls.find((call) => call.url.searchParams.get("categories") === GEOAPIFY_BROAD_CATEGORIES)!;
+    expect(broad.url.searchParams.get("name")).toBe("Costco");
+    expect(broad.init.signal?.aborted).toBe(true);
+    // The cancelled search is not logged as a failure.
+    expect(logged).toHaveLength(0);
   });
 
-  it("falls back to the broad category when the specific search and the geocoding retry both miss", async () => {
-    responses.push(json_response({ type: "FeatureCollection", features: [] }));
-    responses.push(
-      json_response({
-        results: [{ place_id: "polaris", name: "Costco", lat: 40.15, lon: -82.99 }],
-      }),
-    );
-    responses.push(
-      json_response({
-        type: "FeatureCollection",
-        features: [
-          { properties: { place_id: "plain_city", name: "Costco", address_line1: "Costco", address_line2: "7300 Dublin-Plain City Road, Plain City, OH 43064", lat: 40.1, lon: -83.22 } },
-        ],
-      }),
-    );
+  it("starts the address lookup and the broad search at the same time", async () => {
+    let release_address: (() => void) | null = null;
+    route_by_kind({
+      category: empty_places,
+      broad: async () => json_response(fixture("geoapify_places_target.json")),
+      address: () =>
+        new Promise((resolve) => {
+          release_address = () => resolve(json_response({ results: [] }));
+        }),
+    });
     const provider = create_geoapify_provider(API_KEY);
-    const branches = await provider.find_branches("Costco", { lat: 40.0334, lng: -83.1588 }, 15000, 20);
-    expect(branches.map((place) => place.id)).toEqual(["plain_city"]);
+    const pending = provider.find_branches("Target", { lat: 40.05, lng: -83.1 }, 20000, 20);
+    await vi.waitFor(() => expect(calls).toHaveLength(3));
+    expect(release_address).not.toBeNull();
+    release_address!();
+    const result = await pending;
+    expect(result.path).toBe("broad");
+    expect(result.places.map((place) => place.id)).toEqual(["51target0001", "51target0002"]);
+  });
+
+  it("waits for the broad search when the address lookup finds nothing in the circle", async () => {
+    route_by_kind({
+      category: empty_places,
+      address: async () => json_response({ results: [{ place_id: "polaris", name: "Costco", lat: 40.15, lon: -82.99 }] }),
+      broad: async () =>
+        json_response({
+          type: "FeatureCollection",
+          features: [
+            { properties: { place_id: "plain_city", name: "Costco", address_line1: "Costco", address_line2: "7300 Dublin-Plain City Road, Plain City, OH 43064", lat: 40.1, lon: -83.22 } },
+          ],
+        }),
+    });
+    const provider = create_geoapify_provider(API_KEY);
+    const result = await provider.find_branches("Costco", { lat: 40.0334, lng: -83.1588 }, 15000, 20);
+    expect(result.path).toBe("broad");
+    expect(result.places.map((place) => place.id)).toEqual(["plain_city"]);
     expect(calls).toHaveLength(3);
-    expect(calls[0].url.searchParams.get("categories")).toBe(GEOAPIFY_BRANCH_CATEGORIES);
-    expect(calls[2].url.searchParams.get("categories")).toBe(GEOAPIFY_BROAD_CATEGORIES);
-    expect(calls[2].url.searchParams.get("name")).toBe("Costco");
     expect(provider.usage()).toMatchObject({ place_search_requests: 2, geocode_requests: 1, credits: 3 });
+  });
+
+  it("uses the broad search when the address lookup fails, and fails only when both fail", async () => {
+    route_by_kind({
+      category: empty_places,
+      address: async () => new Response("oops", { status: 500 }),
+      broad: async () => json_response(fixture("geoapify_places_target.json")),
+    });
+    const found = await create_geoapify_provider(API_KEY).find_branches("Target", { lat: 40.05, lng: -83.1 }, 20000, 20);
+    expect(found.path).toBe("broad");
+
+    route_by_kind({
+      category: empty_places,
+      address: async () => new Response("oops", { status: 500 }),
+      broad: async () => new Response("down", { status: 503 }),
+    });
+    await expect(
+      create_geoapify_provider(API_KEY).find_branches("Target", { lat: 40.05, lng: -83.1 }, 20000, 20),
+    ).rejects.toBeInstanceOf(MapApiError);
   });
 
   it("posts the matrix with drive mode, free-flow traffic and [lon, lat] locations, one request at a time", async () => {

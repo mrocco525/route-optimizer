@@ -12,6 +12,7 @@ export async function post_google_json(
   field_mask: string,
   body: unknown,
   api_name: string,
+  timeout_ms: number = MAP_TIMEOUT_MS,
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -23,12 +24,12 @@ export async function post_google_json(
         "X-Goog-FieldMask": field_mask,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(MAP_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout_ms),
     });
   } catch (error) {
     const timed_out = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
     logger.error(`${api_name} request failed`, {
-      reason: timed_out ? `timed out after ${MAP_TIMEOUT_MS} ms` : String(error),
+      reason: timed_out ? `timed out after ${timeout_ms} ms` : String(error),
     });
     throw new MapApiError(`${api_name} request failed`, null);
   }

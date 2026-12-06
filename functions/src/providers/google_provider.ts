@@ -5,7 +5,7 @@ import { compute_route_matrix, type MatrixWaypoint } from "../google_routes";
 import { GOOGLE_MATRIX_BILLING, pair_key } from "../matrix_plan";
 import { matrix_key } from "../matrix_parsing";
 import type { LatLng, LegCost, Place } from "../types";
-import type { MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
+import type { BranchSearchResult, MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
 
 export function to_google_waypoint(point: MatrixPoint): MatrixWaypoint {
   if (point.google_place_id) {
@@ -49,15 +49,17 @@ export function create_google_provider(api_key: string): MapProvider {
     attribution: [{ label: "Google Maps", url: null }],
     matrix_billing: GOOGLE_MATRIX_BILLING,
     has_google_place_ids: true,
+    can_cache_branches: false,
 
     async geocode(text: string, _bias: LatLng | null): Promise<Place | null> {
       counts.geocode_requests += 1;
       return resolve_place(api_key, text);
     },
 
-    async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<Place[]> {
+    async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult> {
       counts.place_search_requests += 1;
-      return search_stop_branches(api_key, query, limit, { center, radius_meters: radius_m });
+      const places = await search_stop_branches(api_key, query, limit, { center, radius_meters: radius_m });
+      return { places, path: "text_search" };
     },
 
     async route_matrix(requests: ProviderMatrixRequest[]): Promise<Map<string, LegCost | null>> {

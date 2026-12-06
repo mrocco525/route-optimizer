@@ -17,6 +17,14 @@ export interface ProviderMatrixRequest {
   destinations: MatrixPoint[];
 }
 
+/** How a provider found a stop's branches. "cache" is added by route_planner.ts. */
+export type BranchSearchPath = "text_search" | "category" | "address" | "broad";
+
+export interface BranchSearchResult {
+  places: Place[];
+  path: BranchSearchPath;
+}
+
 /** What a provider instance has used so far, for logging and the comparison script. */
 export interface ProviderUsage {
   geocode_requests: number;
@@ -34,12 +42,17 @@ export interface MapProvider {
   readonly matrix_billing: MatrixBillingRule;
   /** True when Place.id values are Google place IDs (usable in Maps URLs and saved homes). */
   readonly has_google_place_ids: boolean;
+  /**
+   * True when the provider's terms allow keeping found branches in branch_cache for 30 days.
+   * Google only allows caching place IDs and coordinates, not names and addresses.
+   */
+  readonly can_cache_branches: boolean;
 
   /** Resolves a typed address to one place, or null when nothing matches. */
   geocode(text: string, bias: LatLng | null): Promise<Place | null>;
 
   /** Candidate branches for a store name inside a circle. Ranking by detour happens in branch_selection.ts. */
-  find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<Place[]>;
+  find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult>;
 
   /**
    * Runs the requests and returns drive costs keyed by pair_key(from_id, to_id).

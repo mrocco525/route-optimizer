@@ -1,23 +1,80 @@
-// Plans one route with any map provider. No Firestore: index.ts and the comparison script share it.
+// Plans one route with any map provider. index.ts and the comparison script share it; Firestore
+// only comes in through the optional branch cache and the route timer they pass in.
 
 import { HttpsError } from "firebase-functions/v2/https";
+import type { BranchCache } from "./branch_cache";
 import { search_center, search_radius_meters, select_branches, type PlaceWithLocation } from "./branch_selection";
-import { BRANCH_SEARCH_LIMIT, METERS_PER_MILE, SHOW_APPLE_MAPS_LINK } from "./config";
+import { BRANCH_SEARCH_LIMIT, METERS_PER_MILE, SEARCH_RADIUS_ROUNDING_METERS, SHOW_APPLE_MAPS_LINK, type ProviderName } from "./config";
 import { build_apple_maps_url, build_maps_url, type MapsDestination, type MapsLinkInput, type MapsOrigin } from "./maps_link";
 import { needed_pairs, pair_key, plan_matrix_requests } from "./matrix_plan";
-import { find_best_plan } from "./optimizer";
-import type { MapProvider, MatrixPoint } from "./providers/types";
-import type { LatLng, Place, RouteRequest, RouteResult } from "./types";
+import { find_best_plan, type PlannedLeg } from "./optimizer";
+import type { BranchSearchPath, MapProvider, MatrixPoint } from "./providers/types";
+import { pad_seconds, type RouteTimer, type TimingFallbackReason, type TimingOutcome } from "./route_timing";
+import type { LatLng, LegCost, Place, RouteRequest, RouteResult, TimingSource } from "./types";
 
 export const START_NODE_ID = "start";
 export const END_NODE_ID = "end";
 
 export type PlannedRoute = Omit<RouteResult, "searches_left" | "resets_on" | "free_searches_per_month">;
 
-export interface RoutePlanStats {
-  plans_tried: number;
-  branches: number;
-  matrix_requests: number;
+export interface StopSearchStats {
+  stop: string;
+  store_search_ms: number;
+  path: BranchSearchPath | "cache";
+  branches_found: number;
+}
+
+/** Filled in while a search runs, so index.ts can log it even when the search fails. */
+export interface SearchStats {
+  provider: ProviderName;
+  geocode_ms: number | null;
+  stops: StopSearchStats[];
+  matrix_ms: number | null;
+  google_timing_ms: number | null;
+  timing_source: TimingSource | null;
+  timing_fallback_reason: TimingFallbackReason | null;
+  total_ms: number | null;
+  plans_tried: number | null;
+  branches: number | null;
+  matrix_requests: number | null;
+  /** Geoapify's free-flow totals for the chosen route, before padding or Google timing. */
+  raw_total_seconds: number | null;
+  raw_total_meters: number | null;
+  /** The totals shown to the user. */
+  shown_total_seconds: number | null;
+  shown_total_meters: number | null;
+}
+
+export function new_search_stats(provider: ProviderName): SearchStats {
+  return {
+    provider,
+    geocode_ms: null,
+    stops: [],
+    matrix_ms: null,
+    google_timing_ms: null,
+    timing_source: null,
+    timing_fallback_reason: null,
+    total_ms: null,
+    plans_tried: null,
+    branches: null,
+    matrix_requests: null,
+    raw_total_seconds: null,
+    raw_total_meters: null,
+    shown_total_seconds: null,
+    shown_total_meters: null,
+  };
+}
+
+export interface PlanOptions {
+  /** Used only when the provider allows caching. Cache failures never fail a search. */
+  branch_cache?: BranchCache | null;
+  /** Times the winning route when the provider isn't Google. Absent means padded times. */
+  route_timer?: RouteTimer | null;
+  /** Multiplies Geoapify's free-flow times when Google timing isn't used. */
+  time_factor: number;
+  stats?: SearchStats;
+  /** Milliseconds; replaceable in tests. */
+  clock?: () => number;
 }
 
 interface BranchNode {
@@ -38,13 +95,60 @@ function google_id(provider: MapProvider, place: Place): string | null {
   return provider.has_google_place_ids ? place.id : null;
 }
 
+function sum_legs(legs: LegCost[]): LegCost {
+  return legs.reduce((total, leg) => ({ seconds: total.seconds + leg.seconds, meters: total.meters + leg.meters }), {
+    seconds: 0,
+    meters: 0,
+  });
+}
+
+/** The legs and totals shown to the user, from Google's timing or padded Geoapify times. */
+export function shown_times(
+  raw_legs: PlannedLeg[],
+  outcome: TimingOutcome | null,
+  time_factor: number,
+): { legs: LegCost[]; total: LegCost; source: TimingSource } {
+  if (outcome === null) {
+    // The provider's own times are already Google's.
+    return { legs: raw_legs, total: sum_legs(raw_legs), source: "google" };
+  }
+  if (outcome.source === "google") {
+    const { timing } = outcome;
+    return { legs: timing.legs, total: { seconds: timing.total_seconds, meters: timing.total_meters }, source: "google" };
+  }
+  const legs = raw_legs.map((leg) => ({ seconds: pad_seconds(leg.seconds, time_factor), meters: leg.meters }));
+  return { legs, total: sum_legs(legs), source: "padded" };
+}
+
 export async function plan_route(
   provider: MapProvider,
   route_request: RouteRequest,
-): Promise<{ route: PlannedRoute; stats: RoutePlanStats }> {
-  const { start, end, stops, keep_order } = route_request;
+  options: PlanOptions,
+): Promise<{ route: PlannedRoute; stats: SearchStats }> {
+  const clock = options.clock ?? (() => performance.now());
+  const stats = options.stats ?? new_search_stats(provider.provider_name);
+  const started = clock();
+  try {
+    const route = await plan_route_inner(provider, route_request, options, stats, clock);
+    return { route, stats };
+  } finally {
+    stats.total_ms = Math.round(clock() - started);
+  }
+}
 
-  // Step 4: resolve a typed start and end (in parallel). A typed end is biased to a GPS start.
+async function plan_route_inner(
+  provider: MapProvider,
+  route_request: RouteRequest,
+  options: PlanOptions,
+  stats: SearchStats,
+  clock: () => number,
+): Promise<PlannedRoute> {
+  const { start, end, stops, keep_order } = route_request;
+  const elapsed = (since: number) => Math.round(clock() - since);
+
+  // Step 4: resolve a typed start and end at the same time. A typed end is biased to a GPS start.
+  // The stop searches can't start yet: their search circle comes from these two locations.
+  const geocode_started = clock();
   const gps_start: LatLng | null = start.kind === "coords" ? { lat: start.lat, lng: start.lng } : null;
   const [start_place, end_place] = await Promise.all([
     start.kind === "text" ? provider.geocode(start.text, null) : Promise.resolve(null),
@@ -55,6 +159,7 @@ export async function plan_route(
         : // A saved home from a provider without Google place IDs is found again by its label.
           provider.geocode(end.label, gps_start),
   ]);
+  stats.geocode_ms = elapsed(geocode_started);
 
   let start_location: LatLng;
   if (gps_start) {
@@ -73,13 +178,35 @@ export async function plan_route(
   // A saved Google home (place_id) has no coordinates; the search then centers on the start.
   const end_location = end_place?.location ?? null;
 
-  // Step 5: find branches for every stop (in parallel), then keep the smallest detours.
+  // Step 5: find branches for every stop at the same time (cache first), then keep the smallest detours.
   const center = search_center(start_location, end_location);
-  const radius_meters = search_radius_meters(start_location, end_location);
+  const radius_meters =
+    Math.round(search_radius_meters(start_location, end_location) / SEARCH_RADIUS_ROUNDING_METERS) *
+    SEARCH_RADIUS_ROUNDING_METERS;
   const limit = BRANCH_SEARCH_LIMIT[provider.provider_name];
-  const stop_results = await Promise.all(
-    stops.map((stop) => provider.find_branches(stop, center, radius_meters, limit)),
-  );
+  const cache = provider.can_cache_branches ? (options.branch_cache ?? null) : null;
+
+  const find_stop = async (stop: string, stop_index: number): Promise<Place[]> => {
+    const search_started = clock();
+    const key = { provider: provider.provider_name, store: stop, center, radius_m: radius_meters };
+    let places: Place[] | null = null;
+    let path: StopSearchStats["path"] = "cache";
+    if (cache) {
+      places = await cache.get(key).catch(() => null);
+    }
+    if (places === null) {
+      const found = await provider.find_branches(stop, center, radius_meters, limit);
+      places = found.places;
+      path = found.path;
+      if (cache) {
+        await cache.set(key, places).catch(() => undefined);
+      }
+    }
+    stats.stops[stop_index] = { stop, store_search_ms: elapsed(search_started), path, branches_found: places.length };
+    return places;
+  };
+  const stop_results = await Promise.all(stops.map(find_stop));
+
   const branch_nodes_per_stop: BranchNode[][] = stop_results.map((places, stop_index) => {
     const branches = select_branches(places, start_location, end_location);
     if (branches.length === 0) {
@@ -92,6 +219,7 @@ export async function plan_route(
     }));
   });
   const all_branches = branch_nodes_per_stop.flat();
+  stats.branches = all_branches.length;
 
   // Step 6: only the pairs the optimizer can use, grouped into the cheapest requests.
   const start_point: MatrixPoint = {
@@ -117,15 +245,18 @@ export async function plan_route(
     keep_order,
   );
   const request_plans = plan_matrix_requests(pairs, provider.matrix_billing);
+  stats.matrix_requests = request_plans.length;
   const point_of = (id: string): MatrixPoint => points.get(id) as MatrixPoint;
+  const matrix_started = clock();
   const legs = await provider.route_matrix(
     request_plans.map((plan) => ({
       origins: plan.origin_ids.map(point_of),
       destinations: plan.destination_ids.map(point_of),
     })),
   );
+  stats.matrix_ms = elapsed(matrix_started);
 
-  // Step 7: optimize.
+  // Step 7: optimize. Branches and order come only from the provider's matrix.
   const plan = find_best_plan({
     start_id: START_NODE_ID,
     end_id: END_NODE_ID,
@@ -136,6 +267,31 @@ export async function plan_route(
   if (!plan) {
     throw new HttpsError("not-found", "Couldn't find a drivable route between your start, stops and end.");
   }
+  stats.plans_tried = plan.plans_tried;
+  stats.raw_total_seconds = plan.total_seconds;
+  stats.raw_total_meters = plan.total_meters;
+
+  // Step 7b: time the winning route. Google's own matrix needs no second opinion.
+  let outcome: TimingOutcome | null = null;
+  if (provider.provider_name !== "google") {
+    if (options.route_timer) {
+      const timing_started = clock();
+      const route_points = [START_NODE_ID, ...plan.branches.map((branch) => branch.id), END_NODE_ID].map(point_of);
+      outcome = await options.route_timer(route_points).catch(
+        (): TimingOutcome => ({ source: "padded", reason: "error" }),
+      );
+      stats.google_timing_ms = elapsed(timing_started);
+    } else {
+      outcome = { source: "padded", reason: "disabled" };
+    }
+    if (outcome.source === "padded") {
+      stats.timing_fallback_reason = outcome.reason;
+    }
+  }
+  const shown = shown_times(plan.legs, outcome, options.time_factor);
+  stats.timing_source = shown.source;
+  stats.shown_total_seconds = shown.total.seconds;
+  stats.shown_total_meters = shown.total.meters;
 
   // Step 8 and 10: shape the response.
   const start_label = start.kind === "coords" ? "Your location" : (start_place as Place).name;
@@ -174,20 +330,21 @@ export async function plan_route(
     })),
   };
 
-  const route: PlannedRoute = {
-    total_minutes: round_minutes(plan.total_seconds),
-    total_miles: round_miles(plan.total_meters),
+  return {
+    total_minutes: round_minutes(shown.total.seconds),
+    total_miles: round_miles(shown.total.meters),
+    timing_source: shown.source,
     stops_in_order: plan.branches.map((branch) => ({
       query: stops[branch.stop_index],
       name: branch.place.name,
       address: branch.place.address,
       place_id: google_id(provider, branch.place),
     })),
-    legs: plan.legs.map((leg) => ({
+    legs: plan.legs.map((leg, index) => ({
       from_label: label_of(leg.from_id),
       to_label: label_of(leg.to_id),
-      minutes: round_minutes(leg.seconds),
-      miles: round_miles(leg.meters),
+      minutes: round_minutes(shown.legs[index].seconds),
+      miles: round_miles(shown.legs[index].meters),
     })),
     maps_url: build_maps_url(link_input),
     apple_maps_url: SHOW_APPLE_MAPS_LINK ? build_apple_maps_url(link_input) : null,
@@ -196,9 +353,5 @@ export async function plan_route(
     // Saved homes keep this ID; Geoapify IDs are only used to recognise the home, never in links.
     end_place_id: end.kind === "place_id" ? end.place_id : (end_place as Place).id,
     end_label,
-  };
-  return {
-    route,
-    stats: { plans_tried: plan.plans_tried, branches: all_branches.length, matrix_requests: request_plans.length },
   };
 }

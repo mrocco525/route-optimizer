@@ -698,3 +698,23 @@ input {
   color: inherit;
   text-decoration: underline;
 }
+
+/* ---- Search status and timing credit ---- */
+
+.search_status {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 0.95rem;
+  color: var(--color_muted);
+}
+
+/* "Drive times by Google": shown with Geoapify results timed by Google computeRoutes. */
+.timing_attribution {
+  display: block !important;
+  visibility: visible !important;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color_attribution);
+  text-align: center;
+}

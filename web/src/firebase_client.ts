@@ -62,9 +62,13 @@ export interface AttributionItem {
   url: string | null;
 }
 
+/** "google": Google's drive times. "padded": estimated from Geoapify, shown as "about". */
+export type TimingSource = "google" | "padded";
+
 export interface RouteResult {
   total_minutes: number;
   total_miles: number;
+  timing_source: TimingSource;
   stops_in_order: { query: string; name: string; address: string; place_id: string | null }[];
   legs: { from_label: string; to_label: string; minutes: number; miles: number }[];
   maps_url: string;

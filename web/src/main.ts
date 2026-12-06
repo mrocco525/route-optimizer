@@ -21,7 +21,9 @@ import {
   render_result,
   render_stops,
   set_busy,
+  SEARCH_STATUS_STEPS,
   show_message,
+  show_search_status,
 } from "./ui";
 
 const HOME_STORAGE_KEY = "route_optimizer_home";
@@ -268,6 +270,9 @@ async function run_search(): Promise<void> {
   searching = true;
   set_busy(true);
   result_card.hidden = true;
+  const status_timers = SEARCH_STATUS_STEPS.map((step) =>
+    window.setTimeout(() => show_search_status(step.text), step.after_ms),
+  );
   try {
     const result = await find_best_route(request);
     render_result(result_card, result);
@@ -303,6 +308,8 @@ async function run_search(): Promise<void> {
       refresh_account();
     }
   } finally {
+    status_timers.forEach((timer) => window.clearTimeout(timer));
+    show_search_status(null);
     searching = false;
     set_busy(false);
   }

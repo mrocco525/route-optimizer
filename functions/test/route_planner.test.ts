@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { haversine_meters } from "../src/branch_selection";
 import { GEOAPIFY_MATRIX_BILLING, GOOGLE_MATRIX_BILLING, pair_key } from "../src/matrix_plan";
 import type { MapProvider, ProviderMatrixRequest, ProviderUsage } from "../src/providers/types";
-import { plan_route } from "../src/route_planner";
+import { create_memory_branch_cache, type BranchCache } from "../src/branch_cache";
+import { plan_route, shown_times } from "../src/route_planner";
+import type { RouteTimer, TimingPoint } from "../src/route_timing";
 import type { LatLng, LegCost, Place } from "../src/types";
 
 const PLACES: Record<string, Place> = {
@@ -22,22 +24,28 @@ const BRANCHES: Record<string, Place[]> = {
 };
 
 /** A fake provider: drive cost is straight-line distance, so the plan is predictable. */
-function fake_provider(kind: "google" | "geoapify"): MapProvider & { requests: ProviderMatrixRequest[]; geocoded: string[] } {
+function fake_provider(
+  kind: "google" | "geoapify",
+): MapProvider & { requests: ProviderMatrixRequest[]; geocoded: string[]; searched: string[] } {
   const requests: ProviderMatrixRequest[] = [];
   const geocoded: string[] = [];
+  const searched: string[] = [];
   return {
     provider_name: kind,
     attribution: [{ label: kind, url: null }],
     matrix_billing: kind === "google" ? GOOGLE_MATRIX_BILLING : GEOAPIFY_MATRIX_BILLING,
     has_google_place_ids: kind === "google",
+    can_cache_branches: kind !== "google",
     requests,
     geocoded,
+    searched,
     async geocode(text: string, _bias: LatLng | null) {
       geocoded.push(text);
       return text.startsWith("2060") ? PLACES.start : PLACES.end;
     },
     async find_branches(query: string) {
-      return BRANCHES[query] ?? [];
+      searched.push(query);
+      return { places: BRANCHES[query] ?? [], path: "category" as const };
     },
     async route_matrix(batch: ProviderMatrixRequest[]) {
       requests.push(...batch);
@@ -60,6 +68,8 @@ function fake_provider(kind: "google" | "geoapify"): MapProvider & { requests: P
   };
 }
 
+const OPTIONS = { time_factor: 1.35 };
+
 const REQUEST = {
   start: { kind: "text" as const, text: "2060 Crown Plaza Dr, Columbus, OH 43235" },
   end: { kind: "text" as const, text: "Thims Ct, Hilliard, OH" },
@@ -70,7 +80,7 @@ const REQUEST = {
 describe("plan_route", () => {
   it("asks only for the needed pairs (16 for 2 stops with 2 + 1 branches) and builds links without place IDs for Geoapify", async () => {
     const provider = fake_provider("geoapify");
-    const { route, stats } = await plan_route(provider, REQUEST);
+    const { route, stats } = await plan_route(provider, REQUEST, OPTIONS);
     const elements = provider.requests.reduce((sum, r) => sum + r.origins.length * r.destinations.length, 0);
     // start -> 3 branches, 2 Target branches -> Whole Foods + end, Whole Foods -> 2 Targets + end.
     expect(elements).toBe(3 + 2 * 2 + 3);
@@ -91,20 +101,18 @@ describe("plan_route", () => {
 
   it("finds a saved Geoapify home again by its label", async () => {
     const provider = fake_provider("geoapify");
-    const { route } = await plan_route(provider, {
-      ...REQUEST,
-      end: { kind: "place_id", place_id: "p_end", label: "Thims Ct, Hilliard, OH" },
-    });
+    const { route } = await plan_route(
+      provider,
+      { ...REQUEST, end: { kind: "place_id", place_id: "p_end", label: "Thims Ct, Hilliard, OH" } },
+      OPTIONS,
+    );
     expect(provider.geocoded).toContain("Thims Ct, Hilliard, OH");
     expect(route.end_label).toBe("Thims Ct, Hilliard, OH");
   });
 
   it("keeps Google place IDs in links and matrix points, and does not look up a saved Google home", async () => {
     const provider = fake_provider("google");
-    const { route } = await plan_route(provider, {
-      ...REQUEST,
-      end: { kind: "place_id", place_id: "home_pid", label: "Home" },
-    });
+    const { route } = await plan_route(provider, { ...REQUEST, end: { kind: "place_id", place_id: "home_pid", label: "Home" } }, OPTIONS);
     expect(provider.geocoded).toEqual(["2060 Crown Plaza Dr, Columbus, OH 43235"]);
     expect(route.maps_url).toContain("destination_place_id=home_pid");
     expect(route.maps_url).toContain("waypoint_place_ids=");
@@ -117,8 +125,156 @@ describe("plan_route", () => {
     const provider = fake_provider("geoapify");
     BRANCHES.Kroger = [BRANCHES.Target[0], BRANCHES.Target[1]].map((place, index) => ({ ...place, id: `p_k${index}`, name: "Kroger" }));
     BRANCHES["Whole Foods"] = [...BRANCHES["Whole Foods"], { ...BRANCHES["Whole Foods"][0], id: "p_w2", location: { lat: 40.06, lng: -83.1 } }];
-    await plan_route(provider, { ...REQUEST, stops: ["Target", "Whole Foods", "Kroger"], keep_order: true });
+    await plan_route(provider, { ...REQUEST, stops: ["Target", "Whole Foods", "Kroger"], keep_order: true }, OPTIONS);
     const elements = provider.requests.reduce((sum, r) => sum + r.origins.length * r.destinations.length, 0);
     expect(elements).toBe(12);
+  });
+});
+
+// ---- Drive times: Google timing, padded fallback ----
+
+describe("plan_route timing", () => {
+  const google_timing = {
+    total_seconds: 1620,
+    total_meters: 15450,
+    legs: [
+      { seconds: 600, meters: 5000 },
+      { seconds: 420, meters: 3450 },
+      { seconds: 600, meters: 7000 },
+    ],
+  };
+
+  it("shows Google's total and per-leg times for the route Geoapify picked", async () => {
+    const provider = fake_provider("geoapify");
+    const timed_points: TimingPoint[][] = [];
+    const route_timer: RouteTimer = async (points) => {
+      timed_points.push(points);
+      return { source: "google", timing: google_timing };
+    };
+    const { route, stats } = await plan_route(provider, REQUEST, { ...OPTIONS, route_timer });
+    expect(route.timing_source).toBe("google");
+    expect(route.total_minutes).toBe(27);
+    expect(route.total_miles).toBe(9.6);
+    expect(route.legs.map((leg) => leg.minutes)).toEqual([10, 7, 10]);
+    expect(stats.timing_source).toBe("google");
+    expect(stats.google_timing_ms).not.toBeNull();
+    // Start, the chosen stops in visiting order, then end, all with coordinates.
+    expect(timed_points).toHaveLength(1);
+    expect(timed_points[0]).toHaveLength(4);
+    expect(timed_points[0][0].location).toEqual(PLACES.start.location);
+    expect(timed_points[0][3].location).toEqual(PLACES.end.location);
+    // Branch choice and order still come from the matrix: the same as without timing.
+    const { route: padded } = await plan_route(fake_provider("geoapify"), REQUEST, OPTIONS);
+    expect(route.stops_in_order).toEqual(padded.stops_in_order);
+  });
+
+  it("pads Geoapify's times by the factor when Google timing falls back", async () => {
+    const provider = fake_provider("geoapify");
+    const route_timer: RouteTimer = async () => ({ source: "padded", reason: "daily_cap" });
+    const { route, stats } = await plan_route(provider, REQUEST, { ...OPTIONS, route_timer });
+    expect(route.timing_source).toBe("padded");
+    expect(stats.timing_fallback_reason).toBe("daily_cap");
+    expect(route.total_minutes).toBe(Math.round((stats.raw_total_seconds! * 1.35) / 60));
+    expect(stats.shown_total_seconds).toBeCloseTo(stats.raw_total_seconds! * 1.35, 6);
+    // Distances are not padded.
+    expect(stats.shown_total_meters).toBe(stats.raw_total_meters);
+  });
+
+  it("never fails the search when the timer throws", async () => {
+    const route_timer: RouteTimer = async () => {
+      throw new Error("boom");
+    };
+    const { route, stats } = await plan_route(fake_provider("geoapify"), REQUEST, { ...OPTIONS, route_timer });
+    expect(route.timing_source).toBe("padded");
+    expect(stats.timing_fallback_reason).toBe("error");
+  });
+
+  it("pads when no timer is given", async () => {
+    const { route, stats } = await plan_route(fake_provider("geoapify"), REQUEST, OPTIONS);
+    expect(route.timing_source).toBe("padded");
+    expect(stats.timing_fallback_reason).toBe("disabled");
+  });
+
+  it("uses Google's own matrix times for the Google provider and never calls the timer", async () => {
+    let called = false;
+    const route_timer: RouteTimer = async () => {
+      called = true;
+      return { source: "google", timing: google_timing };
+    };
+    const { route, stats } = await plan_route(fake_provider("google"), REQUEST, { ...OPTIONS, route_timer });
+    expect(called).toBe(false);
+    expect(route.timing_source).toBe("google");
+    expect(route.total_minutes).toBe(Math.round(stats.raw_total_seconds! / 60));
+    expect(stats.google_timing_ms).toBeNull();
+  });
+});
+
+describe("shown_times", () => {
+  const raw = [
+    { from_id: "start", to_id: "a", seconds: 600, meters: 5000 },
+    { from_id: "a", to_id: "end", seconds: 400, meters: 3000 },
+  ];
+
+  it("multiplies every leg by the factor when padded", () => {
+    const shown = shown_times(raw, { source: "padded", reason: "error" }, 1.35);
+    expect(shown.source).toBe("padded");
+    expect(shown.legs.map((leg) => leg.seconds)).toEqual([810, 540]);
+    expect(shown.total).toEqual({ seconds: 1350, meters: 8000 });
+  });
+
+  it("passes the provider's own times through when there is no outcome", () => {
+    expect(shown_times(raw, null, 1.35)).toMatchObject({ source: "google", total: { seconds: 1000, meters: 8000 } });
+  });
+});
+
+// ---- Branch cache ----
+
+describe("plan_route branch cache", () => {
+  it("searches once, then answers the same stops from the cache", async () => {
+    const branch_cache = create_memory_branch_cache();
+    const first = fake_provider("geoapify");
+    const { stats: first_stats } = await plan_route(first, REQUEST, { ...OPTIONS, branch_cache });
+    expect(first.searched).toEqual(["Target", "Whole Foods"]);
+    expect(first_stats.stops.map((stop) => stop.path)).toEqual(["category", "category"]);
+
+    const second = fake_provider("geoapify");
+    const { route, stats } = await plan_route(second, REQUEST, { ...OPTIONS, branch_cache });
+    expect(second.searched).toEqual([]);
+    expect(stats.stops.map((stop) => stop.path)).toEqual(["cache", "cache"]);
+    expect(route.stops_in_order.map((stop) => stop.address)).toHaveLength(2);
+  });
+
+  it("caches 'none nearby' too, so the next search doesn't run the slow path", async () => {
+    const branch_cache = create_memory_branch_cache();
+    const request = { ...REQUEST, stops: ["Nowhere Mart"] };
+    await expect(plan_route(fake_provider("geoapify"), request, { ...OPTIONS, branch_cache })).rejects.toThrow(
+      "Couldn't find Nowhere Mart near your route",
+    );
+    const second = fake_provider("geoapify");
+    await expect(plan_route(second, request, { ...OPTIONS, branch_cache })).rejects.toThrow("Nowhere Mart");
+    expect(second.searched).toEqual([]);
+  });
+
+  it("never caches for the Google provider", async () => {
+    const branch_cache = create_memory_branch_cache();
+    await plan_route(fake_provider("google"), REQUEST, { ...OPTIONS, branch_cache });
+    const second = fake_provider("google");
+    await plan_route(second, REQUEST, { ...OPTIONS, branch_cache });
+    expect(second.searched).toEqual(["Target", "Whole Foods"]);
+  });
+
+  it("searches normally when the cache fails", async () => {
+    const broken: BranchCache = {
+      get: async () => {
+        throw new Error("firestore down");
+      },
+      set: async () => {
+        throw new Error("firestore down");
+      },
+    };
+    const provider = fake_provider("geoapify");
+    const { route } = await plan_route(provider, REQUEST, { ...OPTIONS, branch_cache: broken });
+    expect(provider.searched).toEqual(["Target", "Whole Foods"]);
+    expect(route.stops_in_order).toHaveLength(2);
   });
 });

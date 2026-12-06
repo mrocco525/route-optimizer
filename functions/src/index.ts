@@ -3,14 +3,25 @@
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { logger } from "firebase-functions";
-import { defineSecret, defineString } from "firebase-functions/params";
+import { defineBoolean, defineInt, defineSecret, defineString } from "firebase-functions/params";
 import { HttpsError, onCall, type CallableRequest } from "firebase-functions/v2/https";
-import { DEFAULT_MAP_PROVIDER, GOOGLE_SIGN_IN_PROVIDER, REGION, type ProviderName } from "./config";
+import { create_firestore_branch_cache } from "./branch_cache";
+import {
+  DEFAULT_GEOAPIFY_TIME_FACTOR,
+  DEFAULT_GOOGLE_TIMING,
+  DEFAULT_GOOGLE_TIMING_DAILY_CAP,
+  DEFAULT_MAP_PROVIDER,
+  GOOGLE_SIGN_IN_PROVIDER,
+  REGION,
+  type ProviderName,
+} from "./config";
 import { MapApiError } from "./map_api_error";
 import { create_provider, free_searches_for, parse_provider_name } from "./providers/select_provider";
-import { plan_route } from "./route_planner";
+import type { MapProvider } from "./providers/types";
+import { new_search_stats, plan_route } from "./route_planner";
+import { create_google_route_timer, parse_time_factor } from "./route_timing";
 import type { RouteRequest, RouteResult, UsageSummary } from "./types";
-import { get_usage_summary, refund_search, reserve_search } from "./usage_limits";
+import { create_firestore_timing_counter, get_usage_summary, refund_search, reserve_search } from "./usage_limits";
 import { validate_route_request, ValidationError } from "./validation";
 
 initializeApp();
@@ -22,6 +33,24 @@ const GEOAPIFY_API_KEY = defineSecret("GEOAPIFY_API_KEY");
 const MAP_PROVIDER = defineString("MAP_PROVIDER", {
   default: DEFAULT_MAP_PROVIDER,
   description: 'Map provider for store search, geocoding and drive times: "google" or "geoapify".',
+});
+
+/** Time the winning Geoapify route with one Google computeRoutes call. */
+const GOOGLE_TIMING = defineBoolean("GOOGLE_TIMING", {
+  default: DEFAULT_GOOGLE_TIMING,
+  description: "Time the winning Geoapify route with Google computeRoutes (Compute Routes Essentials).",
+});
+
+/** Multiplies Geoapify's free-flow times when Google timing isn't used. A string so it can hold "1.35". */
+const GEOAPIFY_TIME_FACTOR = defineString("GEOAPIFY_TIME_FACTOR", {
+  default: String(DEFAULT_GEOAPIFY_TIME_FACTOR),
+  description: "Padding for Geoapify drive times when Google timing is off or unavailable, e.g. 1.35.",
+});
+
+/** Google timing calls per UTC day before falling back to padded times. */
+const GOOGLE_TIMING_DAILY_CAP = defineInt("GOOGLE_TIMING_DAILY_CAP", {
+  default: DEFAULT_GOOGLE_TIMING_DAILY_CAP,
+  description: "Google route timings per UTC day; past this the padded Geoapify times are shown.",
 });
 
 function require_google_user(request: CallableRequest<unknown>): string {
@@ -79,20 +108,23 @@ export const find_best_route = onCall(
     // Step 3: reserve a search before any map provider call.
     const reservation = await reserve_search(db, uid, free_searches_per_month);
 
+    const stats = new_search_stats(provider_name);
+    let outcome = "ok";
+    let provider: MapProvider | null = null;
     try {
-      const provider = create_provider(provider_name, {
+      provider = create_provider(provider_name, {
         google_maps_api_key: GOOGLE_MAPS_API_KEY.value(),
         geoapify_api_key: GEOAPIFY_API_KEY.value(),
       });
-      const { route, stats } = await plan_route(provider, route_request);
-      logger.info("Route planned", {
-        provider: provider_name,
-        stops: route_request.stops.length,
-        branches: stats.branches,
-        plans_tried: stats.plans_tried,
-        matrix_requests: stats.matrix_requests,
-        keep_order: route_request.keep_order,
-        usage: provider.usage(),
+      const route_timer = create_google_route_timer(
+        { enabled: GOOGLE_TIMING.value(), api_key: GOOGLE_MAPS_API_KEY.value() },
+        create_firestore_timing_counter(db, GOOGLE_TIMING_DAILY_CAP.value()),
+      );
+      const { route } = await plan_route(provider, route_request, {
+        branch_cache: create_firestore_branch_cache(db),
+        route_timer,
+        time_factor: parse_time_factor(GEOAPIFY_TIME_FACTOR.value()),
+        stats,
       });
       return {
         ...route,
@@ -101,6 +133,7 @@ export const find_best_route = onCall(
         free_searches_per_month,
       };
     } catch (error) {
+      outcome = error instanceof HttpsError ? error.code : "error";
       // Step 9: refund the monthly count; the daily app count stays because the provider was called.
       try {
         await refund_search(db, uid, reservation.month_key);
@@ -108,6 +141,29 @@ export const find_best_route = onCall(
         logger.error("Refund failed", { uid, error: String(refund_error) });
       }
       throw to_https_error(error);
+    } finally {
+      // One structured line per search.
+      logger.info("Search timing", {
+        outcome,
+        provider: provider_name,
+        stops: route_request.stops.length,
+        keep_order: route_request.keep_order,
+        geocode_ms: stats.geocode_ms,
+        stop_searches: stats.stops.map((stop) => ({
+          store_search_ms: stop.store_search_ms,
+          path: stop.path,
+          branches_found: stop.branches_found,
+        })),
+        matrix_ms: stats.matrix_ms,
+        google_timing_ms: stats.google_timing_ms,
+        timing_source: stats.timing_source,
+        timing_fallback_reason: stats.timing_fallback_reason,
+        total_ms: stats.total_ms,
+        branches: stats.branches,
+        plans_tried: stats.plans_tried,
+        matrix_requests: stats.matrix_requests,
+        usage: provider?.usage() ?? null,
+      });
     }
   },
 );

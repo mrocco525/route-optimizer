@@ -83,6 +83,40 @@ export const MAX_MAPS_URL_LENGTH = 2048;
 
 export const METERS_PER_MILE = 1609.344;
 
+// ---- Drive times shown to the user ----
+//
+// Geoapify picks the branches and the stop order. The winning route is then timed with one
+// Google computeRoutes call (Compute Routes Essentials: 10,000 free a month, then $5 per 1,000).
+// When that call is off, fails, times out or the daily cap is reached, Geoapify's free-flow
+// times are multiplied by GEOAPIFY_TIME_FACTOR and shown as "about N min". Geoapify ran 15-35%
+// faster than Google on the 2026-12-06 comparison (docs/provider_comparison.md).
+
+/** Defaults for the GOOGLE_TIMING, GEOAPIFY_TIME_FACTOR and GOOGLE_TIMING_DAILY_CAP params. */
+export const DEFAULT_GOOGLE_TIMING = true;
+export const DEFAULT_GEOAPIFY_TIME_FACTOR = 1.35;
+/** 300 a day is at most about 9,300 a month, inside the 10,000 free Compute Routes Essentials. */
+export const DEFAULT_GOOGLE_TIMING_DAILY_CAP = 300;
+/** A GEOAPIFY_TIME_FACTOR outside this range is ignored in favour of the default. */
+export const MIN_TIME_FACTOR = 1;
+export const MAX_TIME_FACTOR = 3;
+/** The timing call is aborted after this; the padded Geoapify times are used instead. */
+export const GOOGLE_TIMING_TIMEOUT_MS = 5000;
+
+export const COMPUTE_ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes";
+/** Only Essentials fields, so the call bills as Compute Routes Essentials. */
+export const COMPUTE_ROUTES_FIELD_MASK = "routes.duration,routes.distanceMeters,routes.legs.duration,routes.legs.distanceMeters";
+
+// ---- Branch cache (Firestore branch_cache) ----
+
+/** Found branches are reused for this long. */
+export const BRANCH_CACHE_DAYS = 30;
+/** "No branch nearby" is reused for only this long. */
+export const EMPTY_BRANCH_CACHE_DAYS = 1;
+/** The search center is rounded to this many decimal places (about 1 km) in the cache key. */
+export const BRANCH_CACHE_CENTER_DECIMALS = 2;
+/** The search radius is rounded to this many meters, for the search and the cache key. */
+export const SEARCH_RADIUS_ROUNDING_METERS = 1000;
+
 export const PLACES_TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText";
 export const ROUTE_MATRIX_URL = "https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix";
 

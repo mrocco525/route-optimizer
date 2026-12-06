@@ -2,7 +2,7 @@
 
 A mobile-first web app that plans the fastest way to run your errands. Enter a start, an end and 1 to 3 stops by name ("Target", "Whole Foods"). For each stop it finds nearby branches, then picks the branch for each stop and the stop order with the shortest total drive time. Turn on **Keep my order** to lock the order so it only picks branches. You get total minutes and miles, each leg, **Open in Google Maps** and **Open in Apple Maps** buttons with every stop filled in, and **Share trip**.
 
-Store search, geocoding and drive times come from the provider named by `MAP_PROVIDER`: Google Maps Platform (`google`, the default) or Geoapify on OpenStreetMap data (`geoapify`). See `docs/map_api_options.md` for prices and terms.
+Store search, geocoding and branch and order choice come from the provider named by `MAP_PROVIDER`: Geoapify on OpenStreetMap data (`geoapify`, set in `functions/.env`) or Google Maps Platform (`google`, the code default). With Geoapify, the winning route is then timed with one Google computeRoutes call so the minutes shown are Google's. See `docs/map_api_options.md` for prices and terms and `docs/provider_comparison.md` for a side-by-side run.
 
 **Example / manual test:** start `2060 Crown Plaza Dr, Columbus, OH 43235`, stops `Target` and `Whole Foods` (any order), end `Thims Ct, Hilliard, OH`.
 
@@ -13,7 +13,9 @@ firebase.json, .firebaserc, firestore.rules, firestore.indexes.json
 functions/            Cloud Functions (2nd gen, Node.js 24, TypeScript)
   src/config.ts         all constants and cost notes
   src/index.ts          callables: find_best_route, get_usage; MAP_PROVIDER param and secrets
-  src/route_planner.ts  one route with any provider (no Firestore)
+  src/route_planner.ts  one route with any provider; cache, timing and per-step stats are passed in
+  src/route_timing.ts   Google computeRoutes timing of the winning route, padded fallback
+  src/branch_cache.ts   branch_cache keys, expiry and the Firestore and in-memory caches
   src/validation.ts     input checks                         (pure)
   src/optimizer.ts      tries every order x branch combo      (pure)
   src/matrix_plan.ts    which drive-time pairs to ask for, grouped into the cheapest requests (pure)
@@ -53,13 +55,23 @@ firebase functions:secrets:set GOOGLE_MAPS_API_KEY   # server key restricted to 
 firebase functions:secrets:set GEOAPIFY_API_KEY      # from myprojects.geoapify.com
 ```
 
-Pick the provider in `functions/.env` (committed; it holds no secrets):
+Set the params in `functions/.env` (committed; it holds no secrets):
 
 ```
-MAP_PROVIDER=google      # or geoapify
+MAP_PROVIDER=geoapify          # or google
+GOOGLE_TIMING=true             # time the winning Geoapify route with Google computeRoutes
+GEOAPIFY_TIME_FACTOR=1.35      # padding for Geoapify times when Google timing isn't used
+GOOGLE_TIMING_DAILY_CAP=300    # Google timings per UTC day before falling back to padding
 ```
 
-`MAP_PROVIDER` is a Firebase string param (`defineString`, default `google`). Change it and redeploy the functions to switch. Both callables read it: `find_best_route` uses that provider, and `get_usage` reports that provider's free limit (`FREE_SEARCHES_PER_MONTH` in `config.ts`: google 5, geoapify 20). The web app shows whatever number the server returns.
+| Param | Kind | Default | What it does |
+|---|---|---|---|
+| `MAP_PROVIDER` | `defineString` | `google` | `geoapify` or `google`: store search, geocoding, matrix |
+| `GOOGLE_TIMING` | `defineBoolean` | `true` | With Geoapify, one Google computeRoutes call times the winning route |
+| `GEOAPIFY_TIME_FACTOR` | `defineString` (parsed as a number) | `"1.35"` | Multiplies Geoapify's times when Google timing isn't used; values outside 1–3 fall back to 1.35 |
+| `GOOGLE_TIMING_DAILY_CAP` | `defineInt` | `300` | Google timing calls per UTC day, counted in `usage_daily/{YYYY-MM-DD}.google_timing_calls` |
+
+Change a value and redeploy the functions. Both callables read it: `find_best_route` uses that provider, and `get_usage` reports that provider's free limit (`FREE_SEARCHES_PER_MONTH` in `config.ts`: google 5, geoapify 20). The web app shows whatever number the server returns.
 
 Never paste keys into code, logs or commits. `functions/.secret.local` is gitignored. Geoapify sends its key as a URL parameter, so the functions never log request URLs and redact `apiKey=` from any logged text.
 
@@ -80,7 +92,7 @@ The web app has no unit tests; `npm run build` type-checks it.
 cd functions && npm run compare
 ```
 
-This reads `GOOGLE_MAPS_API_KEY` and `GEOAPIFY_API_KEY` from `functions/.secret.local` and refuses to run if either is missing (it never prints a key). It runs three Hilliard and Columbus trips through each provider's real pipeline without Firestore, prints a table per trip (branches chosen with addresses, total minutes and miles, requests, matrix elements or credits, estimated cost at paid rates) and writes the same tables to `docs/provider_comparison.md`. **It calls the real APIs and is billed** (about $0.70 on Google and about 1.5 cents on Geoapify per run at paid rates; both fit in the free tiers). The compiled script goes to `functions/lib/compare/`; delete that folder before `firebase deploy` if you want to keep it out of the upload.
+This reads `GOOGLE_MAPS_API_KEY` and `GEOAPIFY_API_KEY` from `functions/.secret.local` and refuses to run if either is missing (it never prints a key). It runs three Hilliard and Columbus trips through each provider's real pipeline without Firestore, **twice each** (the second Geoapify run answers stores from an in-memory branch cache), prints a table per trip and writes the same tables to `docs/provider_comparison.md`. Each row shows the branches chosen and how each was found, Google time, padded Geoapify time and raw Geoapify time side by side, latency (total and slowest step), requests, matrix elements or credits, and estimated cost at paid rates. **It calls the real APIs** (about 6 Google searches, 6 route timings and a few hundred Geoapify credits per run, inside the free tiers). The compiled script goes to `functions/lib/compare/`; delete that folder before `firebase deploy` if you want to keep it out of the upload.
 
 ## Run locally with the emulators
 
@@ -124,20 +136,50 @@ Open https://route-optimizer-32d15.web.app in **Safari** > tap **Share** > **Add
 
 Premium skips the monthly limit but still counts toward the app-wide daily cap.
 
+## Drive times and the fallback
+
+Geoapify's matrix alone picks the branches and the stop order. After that, `route_timing.ts` makes **one** Google Routes API computeRoutes call (start, the chosen stops in order, end; `DRIVE`, `TRAFFIC_UNAWARE`, field mask `routes.duration,routes.distanceMeters,routes.legs.duration,routes.legs.distanceMeters`), which bills as **Compute Routes Essentials** (10,000 free a month). It uses `GOOGLE_MAPS_API_KEY`, which must allow the Routes API, and gives up after 5 seconds. The result card then shows Google's total and per-leg minutes and miles, with a small "Drive times by Google" line under the Geoapify attribution.
+
+The card falls back to Geoapify's times x `GEOAPIFY_TIME_FACTOR`, shown as "about 25 min", when:
+- `GOOGLE_TIMING` is false,
+- today's count in `usage_daily/{YYYY-MM-DD}.google_timing_calls` reached `GOOGLE_TIMING_DAILY_CAP` (300 a day keeps Google inside its free tier),
+- or the Google call fails or times out.
+
+A Google failure never fails the search. With `MAP_PROVIDER=google` no extra call is made: Google's own matrix times are shown.
+
+## Branch cache (Firestore `branch_cache`)
+
+Before searching for a store, the function checks `branch_cache/{key}`. The key is the provider, the normalized store name (lowercase, punctuation and extra spaces removed), the search center rounded to 2 decimal places (about 1 km) and the search radius (rounded to the nearest km). Each entry stores the branch list (name, address, lat, lon, provider id) and `expires_at`:
+- 30 days out when branches were found,
+- 1 day out when none were, so a store that isn't nearby doesn't run the slow search every time.
+
+Entries past `expires_at` are ignored. Only Geoapify results are cached: Google's terms allow caching place IDs and coordinates, not names and addresses. Cache errors never fail a search.
+
+**Optional cleanup:** old entries are ignored but not deleted. To delete them automatically, add a Firestore TTL policy on the `branch_cache` collection group, field `expires_at` (Firebase console > Firestore > TTL, or `gcloud firestore fields ttls update expires_at --collection-group=branch_cache --enable-ttl`).
+
+## While a search runs
+
+The web app shows a status line under the search button that changes on client-side timers: "Finding stores near you..." at once, "Picking the fastest order..." after 4 seconds, then "Still looking, one store is hard to find..." after 10 seconds. A typical search takes about 1–3 seconds. When a store isn't in Geoapify's specific store categories, the address lookup and the slow broad-category search (up to 25 seconds) run at the same time; the address result is used as soon as it matches and the broad search is cancelled. The callable's timeout is 60 seconds.
+
+Each search writes one structured log line ("Search timing") with `geocode_ms`, per-stop `store_search_ms` and `path` (cache, category, address, broad, or text_search for Google), `matrix_ms`, `google_timing_ms`, `timing_source` (google or padded) and `total_ms`. Read them with `npm run logs` in `/functions` or in the Cloud Logging console.
+
 ## Limits and data
 
 - `usage/{uid}`: `{ month_key: "YYYY-MM" (UTC), search_count, updated_at }`. A new month resets the count.
 - `app_usage/{YYYY-MM-DD}`: `{ search_count }` for the whole app per UTC day.
+- `usage_daily/{YYYY-MM-DD}`: `{ google_timing_calls }`, Google route timings per UTC day.
+- `branch_cache/{key}`: found branches, see above.
 - A search is reserved in a transaction before Google is called. If anything fails afterwards, the user's monthly search is refunded; the daily app count is not, because Google was still called.
-- Firestore rules let a signed-in user read only `usage/{uid}` and `users/{uid}`. Clients can't write anywhere or read `app_usage`; the functions write with the Admin SDK.
+- Firestore rules let a signed-in user read only `usage/{uid}` and `users/{uid}`. Clients can't write anywhere or read `app_usage`, `usage_daily` or `branch_cache`; only the functions use them, through the Admin SDK.
 - The browser stores only your saved home's typed label and the provider's place ID (Google allows storing place IDs), in localStorage.
 
 ## Links, sharing and attribution
 
 - **Open in Google Maps:** with Google, the link carries place IDs. With Geoapify it uses "Name, address" text for stops and the end, and "lat,lng" for a GPS start. Geoapify IDs are never put in links.
 - **Open in Apple Maps:** `https://maps.apple.com/directions` with `source`, `destination`, one `waypoint` per stop in order and `mode=driving`, never place IDs, under 2,048 characters (names are dropped first if it's too long). Turn it off with `SHOW_APPLE_MAPS_LINK = false` in `config.ts`. Google's terms bar using Places and Routes results with a non-Google map, so with `MAP_PROVIDER=google` the Apple link is a terms risk (see `docs/map_api_options.md`); with Geoapify it is fine.
-- **Share trip:** opens the phone's share sheet with "<minutes> min, <miles> mi: start > stops > end", the Apple Maps link and the Google Maps link. Browsers without a share sheet copy the text and the Google Maps link to the clipboard and show "Trip link copied".
-- **Attribution rules:** Google results show the plain "Google Maps" line under the result card (required when results appear without a Google map). Geoapify results show a visible "Powered by Geoapify" link to https://www.geoapify.com/ (required on Geoapify's free plan) and "© OpenStreetMap contributors" linking to https://www.openstreetmap.org/copyright (required by the ODbL). Don't hide or restyle these away.
+- **Share trip:** opens the phone's share sheet with "<minutes> min, <miles> mi: start > stops > end" ("about" for padded times), the Apple Maps link and the Google Maps link. Browsers without a share sheet copy the text and the Google Maps link to the clipboard and show "Trip link copied".
+- **Attribution rules:** Google results show the plain "Google Maps" line under the result card (required when results appear without a Google map). Geoapify results show a visible "Powered by Geoapify" link to https://www.geoapify.com/ (required on Geoapify's free plan) and "© OpenStreetMap contributors" linking to https://www.openstreetmap.org/copyright (required by the ODbL), plus "Drive times by Google" when Google timed the route. Don't hide or restyle these away.
+- **Terms note:** Google's terms bar using Routes results with a non-Google map. With Google timing on, the minutes on the card come from Google while the card also offers an Apple Maps link; if that matters to you, set `GOOGLE_TIMING=false` (padded times) or `SHOW_APPLE_MAPS_LINK = false`.
 
 ## Cost notes (from functions/src/config.ts)
 
@@ -145,7 +187,9 @@ Premium skips the monthly limit but still counts toward the app-wide daily cap.
 - **Places Text Search is billed per request, not per result**, so stops ask for `PLACES_PAGE_SIZE = 5` results and keep the best `BRANCHES_PER_STOP = 2`. Each search makes at most 5 Text Search requests: one per typed start or end, plus one per stop (`MAX_STOPS_PER_SEARCH = 3`). A saved home sends no lookup.
 - **Route Matrix is billed per element.** `matrix_plan.ts` asks only for pairs the optimizer can use (start to every branch, branch to branch across different stops, every branch to the end) and groups them into the cheapest requests for the provider's billing rule. With 3 stops x 2 branches that's 36 elements in 4 requests instead of 49; with Keep my order it's 12.
 - Typed start and end addresses still use **Text Search Pro** (the Geocoding API wasn't confirmed enabled in the project).
-- **Geoapify** bills credits per day: 1 per geocode, 1 per 20 places, and max(sources, targets) x min(sources, targets, 10) per matrix request. A 3-stop search is about 41 credits; the free plan has 3,000 a day.
+- **Geoapify** bills credits per day: 1 per geocode, 1 per 20 places, and max(sources, targets) x min(sources, targets, 10) per matrix request. A 3-stop search is about 41 credits (fewer when stores come from the branch cache); the free plan has 3,000 a day.
+- **Google timing** adds one Compute Routes Essentials call per Geoapify search, capped at `GOOGLE_TIMING_DAILY_CAP = 300` a day (about 9,300 a month, inside the 10,000 free).
+- Store searches try the specific categories first (under 1 s), then the address lookup and the broad category at the same time; the broad search has its own 25 s timeout (`GEOAPIFY_BROAD_TIMEOUT_MS`).
 - `ROUTING_PREFERENCE = "TRAFFIC_UNAWARE"` keeps Route Matrix on the **Essentials** tier. `"TRAFFIC_AWARE"` is the pricier **Pro** tier; it's a one-line switch in config.ts.
 - `MAX_STOPS_PER_SEARCH = 3` because Google Maps links on mobile browsers allow at most 3 waypoints.
 - Stop search circle: centered on the start-end midpoint, radius = clamp(half the start-to-end distance + 10 km, 15 km, 50 km).

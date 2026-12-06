@@ -1,0 +1,147 @@
+// Remembers the branches found for a store near a search circle.
+//
+// Firestore: branch_cache/{key} { provider, store, center_lat, center_lng, radius_m, branches,
+// expires_at, created_at }. Found branches are kept BRANCH_CACHE_DAYS, "none nearby" only
+// EMPTY_BRANCH_CACHE_DAYS. Entries past expires_at are ignored (an optional Firestore TTL policy
+// on expires_at deletes them). Only the Cloud Function reads and writes this collection.
+
+import { FieldValue, type Firestore } from "firebase-admin/firestore";
+import { BRANCH_CACHE_CENTER_DECIMALS, BRANCH_CACHE_DAYS, EMPTY_BRANCH_CACHE_DAYS, type ProviderName } from "./config";
+import { normalize_name } from "./providers/name_matching";
+import type { LatLng, Place } from "./types";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface CachedBranch {
+  name: string;
+  address: string;
+  lat: number;
+  lon: number;
+  provider_id: string;
+}
+
+export interface BranchCacheKeyParts {
+  provider: ProviderName;
+  store: string;
+  center: LatLng;
+  radius_m: number;
+}
+
+export interface BranchCache {
+  /** The cached branches, or null when there is no fresh entry. An empty array is a cached "none nearby". */
+  get(parts: BranchCacheKeyParts): Promise<Place[] | null>;
+  set(parts: BranchCacheKeyParts, places: Place[]): Promise<void>;
+}
+
+/** Lowercase, punctuation and extra spaces removed: "Trader Joe's " and "trader joes" are the same store. */
+export function normalize_store_name(store: string): string {
+  return normalize_name(store);
+}
+
+/** A Firestore-safe document ID: provider, store name, center rounded to 2 decimals, radius. */
+export function branch_cache_key(parts: BranchCacheKeyParts): string {
+  const store = normalize_store_name(parts.store).replace(/ /g, "_");
+  const lat = parts.center.lat.toFixed(BRANCH_CACHE_CENTER_DECIMALS);
+  const lng = parts.center.lng.toFixed(BRANCH_CACHE_CENTER_DECIMALS);
+  return `${parts.provider}__${store}__${lat}_${lng}__${Math.round(parts.radius_m)}`;
+}
+
+/** 30 days out for found branches, 1 day out for an empty result. */
+export function cache_expires_at(places: Place[], now: Date): Date {
+  const days = places.length > 0 ? BRANCH_CACHE_DAYS : EMPTY_BRANCH_CACHE_DAYS;
+  return new Date(now.getTime() + days * DAY_MS);
+}
+
+export function is_fresh(expires_at: Date | null, now: Date): boolean {
+  return expires_at !== null && expires_at.getTime() > now.getTime();
+}
+
+/** Places without a location are not cached: they can't be routed anyway. */
+export function to_cached_branches(places: Place[]): CachedBranch[] {
+  return places.flatMap((place) =>
+    place.location
+      ? [{ name: place.name, address: place.address, lat: place.location.lat, lon: place.location.lng, provider_id: place.id }]
+      : [],
+  );
+}
+
+/** Rebuilds places from stored data, skipping malformed entries. */
+export function from_cached_branches(value: unknown): Place[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return value.flatMap((item): Place[] => {
+    const branch = item as Partial<CachedBranch> | null;
+    if (
+      !branch ||
+      typeof branch.provider_id !== "string" ||
+      typeof branch.name !== "string" ||
+      typeof branch.lat !== "number" ||
+      typeof branch.lon !== "number"
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: branch.provider_id,
+        name: branch.name,
+        address: typeof branch.address === "string" ? branch.address : "",
+        location: { lat: branch.lat, lng: branch.lon },
+        business_status: null,
+      },
+    ];
+  });
+}
+
+function to_date(value: unknown): Date | null {
+  if (value instanceof Date) {
+    return value;
+  }
+  const maybe_timestamp = value as { toDate?: () => Date } | null;
+  return typeof maybe_timestamp?.toDate === "function" ? maybe_timestamp.toDate() : null;
+}
+
+export function create_firestore_branch_cache(db: Firestore, now: () => Date = () => new Date()): BranchCache {
+  const collection = db.collection("branch_cache");
+  return {
+    async get(parts) {
+      const snapshot = await collection.doc(branch_cache_key(parts)).get();
+      if (!snapshot.exists || !is_fresh(to_date(snapshot.get("expires_at")), now())) {
+        return null;
+      }
+      return from_cached_branches(snapshot.get("branches"));
+    },
+    async set(parts, places) {
+      await collection.doc(branch_cache_key(parts)).set({
+        provider: parts.provider,
+        store: normalize_store_name(parts.store),
+        center_lat: parts.center.lat,
+        center_lng: parts.center.lng,
+        radius_m: Math.round(parts.radius_m),
+        branches: to_cached_branches(places),
+        expires_at: cache_expires_at(places, now()),
+        created_at: FieldValue.serverTimestamp(),
+      });
+    },
+  };
+}
+
+/** In-memory cache with the same rules, for the comparison script and tests. */
+export function create_memory_branch_cache(now: () => Date = () => new Date()): BranchCache {
+  const entries = new Map<string, { branches: CachedBranch[]; expires_at: Date }>();
+  return {
+    async get(parts) {
+      const entry = entries.get(branch_cache_key(parts));
+      if (!entry || !is_fresh(entry.expires_at, now())) {
+        return null;
+      }
+      return from_cached_branches(entry.branches);
+    },
+    async set(parts, places) {
+      entries.set(branch_cache_key(parts), {
+        branches: to_cached_branches(places),
+        expires_at: cache_expires_at(places, now()),
+      });
+    },
+  };
+}

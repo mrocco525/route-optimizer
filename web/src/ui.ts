@@ -4,6 +4,13 @@ import type { RouteResult, UsageSummary } from "./firebase_client";
 
 export const MAX_STOPS = 3;
 const SHARE_STATUS_MS = 3000;
+
+/** The status line under the search button changes on these client-side timers. */
+export const SEARCH_STATUS_STEPS: readonly { after_ms: number; text: string }[] = [
+  { after_ms: 0, text: "Finding stores near you..." },
+  { after_ms: 4000, text: "Picking the fastest order..." },
+  { after_ms: 10000, text: "Still looking, one store is hard to find..." },
+];
 export const MAX_STOP_LENGTH = 60;
 
 export function get_element<T extends HTMLElement>(id: string): T {
@@ -47,6 +54,11 @@ function format_minutes(minutes: number): string {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return rest === 0 ? `${hours} hr` : `${hours} hr ${rest} min`;
+}
+
+/** "25 min", or "about 25 min" when the time is an estimate. */
+function format_drive_time(minutes: number, timing_source: RouteResult["timing_source"]): string {
+  return timing_source === "padded" ? `about ${format_minutes(minutes)}` : format_minutes(minutes);
 }
 
 function format_miles(miles: number): string {
@@ -104,12 +116,13 @@ export function render_stops(list: HTMLOListElement, stops: string[], handlers: 
 
 // ---- Sharing ----
 
-/** "<minutes> min, <miles> mi: start > stop > stop > end", plus the Apple Maps link on its own line. */
+/** "<minutes> min, <miles> mi: start > stop > stop > end" ("about" for estimates), plus the Apple Maps link. */
 export function share_text(result: RouteResult): string {
   const start = result.legs[0]?.from_label ?? "";
   const end = result.legs[result.legs.length - 1]?.to_label ?? result.end_label;
   const places = [start, ...result.stops_in_order.map((stop) => stop.name), end].join(" > ");
-  const lines = [`${result.total_minutes} min, ${result.total_miles} mi: ${places}`];
+  const about = result.timing_source === "padded" ? "about " : "";
+  const lines = [`${about}${result.total_minutes} min, ${result.total_miles} mi: ${places}`];
   if (result.apple_maps_url) {
     lines.push(`Apple Maps: ${result.apple_maps_url}`);
   }
@@ -153,13 +166,16 @@ function share_trip(result: RouteResult, status: HTMLElement): void {
 
 // ---- Attribution ----
 
-/** Google keeps its plain "Google Maps" line; other providers show their links. */
-function render_attribution(result: RouteResult): HTMLElement {
+/**
+ * Google keeps its plain "Google Maps" line; other providers show their links, plus
+ * "Drive times by Google" when the times came from Google's computeRoutes.
+ */
+function render_attribution(result: RouteResult): HTMLElement[] {
   if (result.provider === "google") {
     // Required attribution when Places and Routes results are shown without a Google map.
     const google = create_element("p", "google_attribution", "Google Maps");
     google.setAttribute("translate", "no");
-    return google;
+    return [google];
   }
   const line = create_element("p", "map_attribution");
   result.attribution.forEach((item, index) => {
@@ -176,7 +192,12 @@ function render_attribution(result: RouteResult): HTMLElement {
       line.append(document.createTextNode(item.label));
     }
   });
-  return line;
+  if (result.timing_source !== "google") {
+    return [line];
+  }
+  const timing = create_element("p", "timing_attribution", "Drive times by Google");
+  timing.setAttribute("translate", "no");
+  return [line, timing];
 }
 
 // ---- Result card ----
@@ -186,7 +207,7 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
 
   const totals = create_element("p", "result_totals");
   totals.append(
-    create_element("span", "result_minutes", format_minutes(result.total_minutes)),
+    create_element("span", "result_minutes", format_drive_time(result.total_minutes, result.timing_source)),
     create_element("span", "result_miles", format_miles(result.total_miles)),
   );
 
@@ -211,7 +232,14 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
       document.createTextNode(" → "),
       create_element("span", "result_leg_place", leg.to_label),
     );
-    item.append(route, create_element("span", "result_leg_time", `${format_minutes(leg.minutes)} · ${format_miles(leg.miles)}`));
+    item.append(
+      route,
+      create_element(
+        "span",
+        "result_leg_time",
+        `${format_drive_time(leg.minutes, result.timing_source)} · ${format_miles(leg.miles)}`,
+      ),
+    );
     legs_list.append(item);
   });
 
@@ -236,7 +264,7 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
   share_button.addEventListener("click", () => share_trip(result, share_status));
   actions.append(share_button, share_status);
 
-  card.replaceChildren(heading, totals, stops_list, legs_heading, legs_list, actions, render_attribution(result));
+  card.replaceChildren(heading, totals, stops_list, legs_heading, legs_list, actions, ...render_attribution(result));
   card.hidden = false;
 }
 
@@ -252,6 +280,13 @@ export function show_message(text: string, options: { show_sign_in?: boolean; to
 
 export function clear_message(): void {
   get_element<HTMLDivElement>("message_box").hidden = true;
+}
+
+/** Shows the search status line, or hides it with null. */
+export function show_search_status(text: string | null): void {
+  const status = get_element<HTMLParagraphElement>("search_status");
+  status.textContent = text ?? "";
+  status.hidden = text === null;
 }
 
 export function set_busy(busy: boolean, label = "Finding fastest route…"): void {

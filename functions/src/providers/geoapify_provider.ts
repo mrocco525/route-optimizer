@@ -23,7 +23,7 @@ import { MapApiError } from "../map_api_error";
 import { GEOAPIFY_MATRIX_BILLING, pair_key } from "../matrix_plan";
 import type { LatLng, LegCost, Place } from "../types";
 import { filter_by_name, merge_same_store } from "./name_matching";
-import type { MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
+import type { BranchSearchResult, MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
 
 const MAX_LOGGED_BODY_LENGTH = 4000;
 const PLACES_PER_CREDIT = 20;
@@ -153,21 +153,36 @@ function to_location(point: MatrixPoint): { location: [number, number] } {
   return { location: [point.location.lng, point.location.lat] };
 }
 
-async function geoapify_json(
-  url: URL,
-  api_name: string,
-  body?: unknown,
-  timeout_ms: number = MAP_TIMEOUT_MS,
-): Promise<unknown> {
+interface GeoapifyRequestOptions {
+  body?: unknown;
+  timeout_ms?: number;
+  /** Aborts the request early (the parallel fallback cancels the search that lost). */
+  signal?: AbortSignal;
+}
+
+/** Thrown when our own AbortController cancelled the request. Not logged: it isn't a failure. */
+export class GeoapifyCancelledError extends Error {
+  constructor(api_name: string) {
+    super(`${api_name} request cancelled`);
+    this.name = "GeoapifyCancelledError";
+  }
+}
+
+async function geoapify_json(url: URL, api_name: string, options: GeoapifyRequestOptions = {}): Promise<unknown> {
+  const { body, timeout_ms = MAP_TIMEOUT_MS, signal } = options;
+  const timeout = AbortSignal.timeout(timeout_ms);
   let response: Response;
   try {
     response = await fetch(url, {
       method: body === undefined ? "GET" : "POST",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeout_ms),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
   } catch (error) {
+    if (signal?.aborted) {
+      throw new GeoapifyCancelledError(api_name);
+    }
     const timed_out = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
     logger.error(`${api_name} request failed`, {
       reason: timed_out ? `timed out after ${timeout_ms} ms` : redact_api_key(String(error)),
@@ -213,7 +228,12 @@ export function create_geoapify_provider(api_key: string): MapProvider {
     return url;
   }
 
-  async function geocode_search(text: string, bias: LatLng | null, limit: number): Promise<Place[]> {
+  async function geocode_search(
+    text: string,
+    bias: LatLng | null,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<Place[]> {
     const params: Record<string, string> = {
       text,
       filter: GEOAPIFY_COUNTRY_FILTER,
@@ -225,7 +245,9 @@ export function create_geoapify_provider(api_key: string): MapProvider {
     }
     counts.geocode_requests += 1;
     add_credits(1);
-    return parse_geocode_response(await geoapify_json(url_with_key(GEOAPIFY_GEOCODE_URL, params), "Geoapify Geocoding"));
+    return parse_geocode_response(
+      await geoapify_json(url_with_key(GEOAPIFY_GEOCODE_URL, params), "Geoapify Geocoding", { signal }),
+    );
   }
 
   return {
@@ -236,14 +258,15 @@ export function create_geoapify_provider(api_key: string): MapProvider {
     ],
     matrix_billing: GEOAPIFY_MATRIX_BILLING,
     has_google_place_ids: false,
+    can_cache_branches: true,
 
     async geocode(text: string, bias: LatLng | null): Promise<Place | null> {
       const places = await geocode_search(text, bias, 1);
       return places[0] ?? null;
     },
 
-    async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<Place[]> {
-      async function search_places(categories: string, timeout_ms: number): Promise<Place[]> {
+    async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult> {
+      async function search_places(categories: string, timeout_ms: number, signal?: AbortSignal): Promise<Place[]> {
         const url = url_with_key(GEOAPIFY_PLACES_URL, {
           name: query,
           categories,
@@ -252,30 +275,49 @@ export function create_geoapify_provider(api_key: string): MapProvider {
           limit: String(limit),
         });
         counts.place_search_requests += 1;
-        const places = parse_places_response(await geoapify_json(url, "Geoapify Places", undefined, timeout_ms));
+        const places = parse_places_response(await geoapify_json(url, "Geoapify Places", { timeout_ms, signal }));
         add_credits(Math.max(1, Math.ceil(places.length / PLACES_PER_CREDIT)));
         return merge_same_store(filter_by_name(places, query), SAME_STORE_METERS);
       }
 
+      async function search_by_address(signal: AbortSignal): Promise<Place[]> {
+        const results = await geocode_search(query, center, GEOAPIFY_RETRY_LIMIT, signal);
+        const in_circle = results.filter(
+          (place) => place.location !== null && haversine_meters(center, place.location) <= radius_m,
+        );
+        return merge_same_store(filter_by_name(in_circle, query), SAME_STORE_METERS);
+      }
+
       // 1. Specific store categories: fast, and covers most chains.
-      const matches = await search_places(GEOAPIFY_BRANCH_CATEGORIES, MAP_TIMEOUT_MS);
-      if (matches.length > 0) {
-        return matches;
+      const by_category = await search_places(GEOAPIFY_BRANCH_CATEGORIES, MAP_TIMEOUT_MS);
+      if (by_category.length > 0) {
+        return { places: by_category, path: "category" };
       }
 
-      // 2. One retry through geocoding, kept inside the same circle.
-      const retry = await geocode_search(query, center, GEOAPIFY_RETRY_LIMIT);
-      const in_circle = retry.filter(
-        (place) => place.location !== null && haversine_meters(center, place.location) <= radius_m,
-      );
-      const geocoded = merge_same_store(filter_by_name(in_circle, query), SAME_STORE_METERS);
-      if (geocoded.length > 0) {
-        return geocoded;
-      }
+      // 2. The address lookup (about 1 s) and the broad category (9-20 s, it finds stores missing
+      //    from the specific categories) start together. The address result wins if it matches;
+      //    otherwise the broad search is awaited. The loser is cancelled.
+      const address_control = new AbortController();
+      const broad_control = new AbortController();
+      const settle = <T>(promise: Promise<T>) =>
+        promise.then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      const address = settle(search_by_address(address_control.signal));
+      const broad = settle(search_places(GEOAPIFY_BROAD_CATEGORIES, GEOAPIFY_BROAD_TIMEOUT_MS, broad_control.signal));
 
-      // 3. Last resort: the broad category, which is slow but finds stores missing from the
-      //    specific ones (a Costco tagged only "commercial" in Geoapify's category index).
-      return search_places(GEOAPIFY_BROAD_CATEGORIES, GEOAPIFY_BROAD_TIMEOUT_MS);
+      const address_result = await address;
+      if (address_result.ok && address_result.value.length > 0) {
+        broad_control.abort();
+        return { places: address_result.value, path: "address" };
+      }
+      const broad_result = await broad;
+      address_control.abort();
+      if (broad_result.ok) {
+        return { places: broad_result.value, path: "broad" };
+      }
+      throw broad_result.error;
     },
 
     async route_matrix(requests: ProviderMatrixRequest[]): Promise<Map<string, LegCost | null>> {
@@ -285,16 +327,14 @@ export function create_geoapify_provider(api_key: string): MapProvider {
         counts.matrix_requests += 1;
         counts.matrix_elements += request.origins.length * request.destinations.length;
         add_credits(GEOAPIFY_MATRIX_BILLING.request_cost(request.origins.length, request.destinations.length));
-        const response = await geoapify_json(
-          url_with_key(GEOAPIFY_ROUTE_MATRIX_URL, {}),
-          "Geoapify Route Matrix",
-          {
+        const response = await geoapify_json(url_with_key(GEOAPIFY_ROUTE_MATRIX_URL, {}), "Geoapify Route Matrix", {
+          body: {
             mode: "drive",
             traffic: "free_flow",
             sources: request.origins.map(to_location),
             targets: request.destinations.map(to_location),
           },
-        );
+        });
         for (const [key, cost] of parse_matrix_response(response, request)) {
           legs.set(key, cost);
         }
