@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filter_by_name, match_name, normalize_name } from "../src/providers/name_matching";
+import { filter_by_name, match_name, merge_same_store, normalize_name } from "../src/providers/name_matching";
 
 function named(...names: string[]): { name: string }[] {
   return names.map((name) => ({ name }));
@@ -51,5 +51,20 @@ describe("filter_by_name", () => {
 
   it("returns nothing when nothing matches", () => {
     expect(filter_by_name(named("Kroger", "ALDI"), "Meijer")).toEqual([]);
+  });
+});
+
+describe("merge_same_store", () => {
+  const supercenter = { name: "Walmart Supercenter", location: { lat: 40.0601, lng: -83.0401 } };
+  const garden = { name: "Walmart Garden Center", location: { lat: 40.0603, lng: -83.0403 } };
+  const dublin = { name: "Walmart Supercenter", location: { lat: 40.0998, lng: -83.1402 } };
+
+  it("keeps one place per store, preferring the shorter name", () => {
+    expect(merge_same_store([garden, supercenter, dublin], 200)).toEqual([supercenter, dublin]);
+  });
+
+  it("keeps places that are far apart and places without a location", () => {
+    const unknown = { name: "Walmart", location: null };
+    expect(merge_same_store([supercenter, dublin, unknown], 200)).toEqual([supercenter, dublin, unknown]);
   });
 });

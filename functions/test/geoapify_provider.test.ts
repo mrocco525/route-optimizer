@@ -10,7 +10,7 @@ vi.mock("firebase-functions", () => ({
   },
 }));
 
-import { GEOAPIFY_BRANCH_CATEGORIES, MAP_TIMEOUT_MS } from "../src/config";
+import { GEOAPIFY_BRANCH_CATEGORIES, GEOAPIFY_BROAD_CATEGORIES, MAP_TIMEOUT_MS } from "../src/config";
 import { MapApiError } from "../src/map_api_error";
 import { pair_key } from "../src/matrix_plan";
 import {
@@ -195,6 +195,31 @@ describe("create_geoapify_provider", () => {
     expect(retry.get("limit")).toBe("5");
     expect(retry.get("bias")).toBe("proximity:-83.1,40.05");
     expect(provider.usage()).toMatchObject({ place_search_requests: 1, geocode_requests: 1, credits: 2 });
+  });
+
+  it("falls back to the broad category when the specific search and the geocoding retry both miss", async () => {
+    responses.push(json_response({ type: "FeatureCollection", features: [] }));
+    responses.push(
+      json_response({
+        results: [{ place_id: "polaris", name: "Costco", lat: 40.15, lon: -82.99 }],
+      }),
+    );
+    responses.push(
+      json_response({
+        type: "FeatureCollection",
+        features: [
+          { properties: { place_id: "plain_city", name: "Costco", address_line1: "Costco", address_line2: "7300 Dublin-Plain City Road, Plain City, OH 43064", lat: 40.1, lon: -83.22 } },
+        ],
+      }),
+    );
+    const provider = create_geoapify_provider(API_KEY);
+    const branches = await provider.find_branches("Costco", { lat: 40.0334, lng: -83.1588 }, 15000, 20);
+    expect(branches.map((place) => place.id)).toEqual(["plain_city"]);
+    expect(calls).toHaveLength(3);
+    expect(calls[0].url.searchParams.get("categories")).toBe(GEOAPIFY_BRANCH_CATEGORIES);
+    expect(calls[2].url.searchParams.get("categories")).toBe(GEOAPIFY_BROAD_CATEGORIES);
+    expect(calls[2].url.searchParams.get("name")).toBe("Costco");
+    expect(provider.usage()).toMatchObject({ place_search_requests: 2, geocode_requests: 1, credits: 3 });
   });
 
   it("posts the matrix with drive mode, free-flow traffic and [lon, lat] locations, one request at a time", async () => {

@@ -9,17 +9,20 @@ import { logger } from "firebase-functions";
 import { haversine_meters } from "../branch_selection";
 import {
   GEOAPIFY_BRANCH_CATEGORIES,
+  GEOAPIFY_BROAD_CATEGORIES,
+  GEOAPIFY_BROAD_TIMEOUT_MS,
   GEOAPIFY_COUNTRY_FILTER,
   GEOAPIFY_GEOCODE_URL,
   GEOAPIFY_PLACES_URL,
   GEOAPIFY_RETRY_LIMIT,
   GEOAPIFY_ROUTE_MATRIX_URL,
   MAP_TIMEOUT_MS,
+  SAME_STORE_METERS,
 } from "../config";
 import { MapApiError } from "../map_api_error";
 import { GEOAPIFY_MATRIX_BILLING, pair_key } from "../matrix_plan";
 import type { LatLng, LegCost, Place } from "../types";
-import { filter_by_name } from "./name_matching";
+import { filter_by_name, merge_same_store } from "./name_matching";
 import type { MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
 
 const MAX_LOGGED_BODY_LENGTH = 4000;
@@ -150,19 +153,24 @@ function to_location(point: MatrixPoint): { location: [number, number] } {
   return { location: [point.location.lng, point.location.lat] };
 }
 
-async function geoapify_json(url: URL, api_name: string, body?: unknown): Promise<unknown> {
+async function geoapify_json(
+  url: URL,
+  api_name: string,
+  body?: unknown,
+  timeout_ms: number = MAP_TIMEOUT_MS,
+): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, {
       method: body === undefined ? "GET" : "POST",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(MAP_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout_ms),
     });
   } catch (error) {
     const timed_out = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
     logger.error(`${api_name} request failed`, {
-      reason: timed_out ? `timed out after ${MAP_TIMEOUT_MS} ms` : redact_api_key(String(error)),
+      reason: timed_out ? `timed out after ${timeout_ms} ms` : redact_api_key(String(error)),
     });
     throw new MapApiError(`${api_name} request failed`, null);
   }
@@ -235,27 +243,39 @@ export function create_geoapify_provider(api_key: string): MapProvider {
     },
 
     async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<Place[]> {
-      const url = url_with_key(GEOAPIFY_PLACES_URL, {
-        name: query,
-        categories: GEOAPIFY_BRANCH_CATEGORIES,
-        filter: `circle:${lon_lat(center)},${Math.round(radius_m)}`,
-        bias: `proximity:${lon_lat(center)}`,
-        limit: String(limit),
-      });
-      counts.place_search_requests += 1;
-      const places = parse_places_response(await geoapify_json(url, "Geoapify Places"));
-      add_credits(Math.max(1, Math.ceil(places.length / PLACES_PER_CREDIT)));
-      const matches = filter_by_name(places, query);
+      async function search_places(categories: string, timeout_ms: number): Promise<Place[]> {
+        const url = url_with_key(GEOAPIFY_PLACES_URL, {
+          name: query,
+          categories,
+          filter: `circle:${lon_lat(center)},${Math.round(radius_m)}`,
+          bias: `proximity:${lon_lat(center)}`,
+          limit: String(limit),
+        });
+        counts.place_search_requests += 1;
+        const places = parse_places_response(await geoapify_json(url, "Geoapify Places", undefined, timeout_ms));
+        add_credits(Math.max(1, Math.ceil(places.length / PLACES_PER_CREDIT)));
+        return merge_same_store(filter_by_name(places, query), SAME_STORE_METERS);
+      }
+
+      // 1. Specific store categories: fast, and covers most chains.
+      const matches = await search_places(GEOAPIFY_BRANCH_CATEGORIES, MAP_TIMEOUT_MS);
       if (matches.length > 0) {
         return matches;
       }
 
-      // The name filter found nothing: one retry through geocoding, kept inside the same circle.
+      // 2. One retry through geocoding, kept inside the same circle.
       const retry = await geocode_search(query, center, GEOAPIFY_RETRY_LIMIT);
       const in_circle = retry.filter(
         (place) => place.location !== null && haversine_meters(center, place.location) <= radius_m,
       );
-      return filter_by_name(in_circle, query);
+      const geocoded = merge_same_store(filter_by_name(in_circle, query), SAME_STORE_METERS);
+      if (geocoded.length > 0) {
+        return geocoded;
+      }
+
+      // 3. Last resort: the broad category, which is slow but finds stores missing from the
+      //    specific ones (a Costco tagged only "commercial" in Geoapify's category index).
+      return search_places(GEOAPIFY_BROAD_CATEGORIES, GEOAPIFY_BROAD_TIMEOUT_MS);
     },
 
     async route_matrix(requests: ProviderMatrixRequest[]): Promise<Map<string, LegCost | null>> {

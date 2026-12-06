@@ -95,8 +95,41 @@ export const GEOAPIFY_GEOCODE_URL = "https://api.geoapify.com/v1/geocode/search"
 export const GEOAPIFY_PLACES_URL = "https://api.geoapify.com/v2/places";
 export const GEOAPIFY_ROUTE_MATRIX_URL = "https://api.geoapify.com/v1/routematrix";
 
-/** Geoapify place categories searched for stops. Widen this if a chain is missed. */
-export const GEOAPIFY_BRANCH_CATEGORIES = "commercial,service";
+/**
+ * Geoapify place categories searched for stops. Broad parents ("commercial,service") with a name
+ * filter took Geoapify 12-20 s around Columbus on 2026-12-06, past MAP_TIMEOUT_MS; these specific
+ * store categories answer in under 1 s. Chains outside them (Costco, CVS, Lowe's, Trader Joe's in
+ * that test) are found by the geocoding retry. Add a category here if a chain is still missed.
+ */
+export const GEOAPIFY_BRANCH_CATEGORIES = [
+  "commercial.supermarket",
+  "commercial.department_store",
+  "commercial.discount_store",
+  "commercial.shopping_mall",
+  "commercial.food_and_drink",
+  "commercial.houseware_and_hardware",
+  "commercial.elektronics",
+  "commercial.health_and_beauty",
+  "commercial.clothing",
+  "commercial.books",
+  "commercial.hobby",
+  "commercial.pet",
+  "commercial.garden",
+  "commercial.gift_and_souvenir",
+  "commercial.convenience",
+  "commercial.marketplace",
+].join(",");
+
+/**
+ * Last-resort place search when the specific categories and the geocoding retry both find
+ * nothing. Some stores (the Plain City Costco on 2026-12-06) only match the parent category.
+ * It took Geoapify 9-20 s, so it gets its own timeout, well inside the 60 s function timeout.
+ */
+export const GEOAPIFY_BROAD_CATEGORIES = "commercial";
+export const GEOAPIFY_BROAD_TIMEOUT_MS = 25000;
+
+/** Matching places closer than this are one store (a Walmart Supercenter and its Garden Center). */
+export const SAME_STORE_METERS = 200;
 
 /** Results asked for when the name-filtered place search finds nothing and we retry with geocoding. */
 export const GEOAPIFY_RETRY_LIMIT = 5;
