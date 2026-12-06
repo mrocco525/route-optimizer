@@ -34,7 +34,7 @@ interface Coords {
   accuracy: number;
 }
 
-/** Only the label the user typed and the place ID the server returned. No coordinates or other Google data. */
+/** Only the label the user typed and the place ID the server returned. No coordinates or other map data. */
 interface SavedHome {
   label: string;
   place_id: string;
@@ -273,12 +273,18 @@ async function run_search(): Promise<void> {
     render_result(result_card, result);
     result_card.scrollIntoView({ behavior: "smooth", block: "start" });
     if (current_usage) {
-      current_usage = { ...current_usage, searches_left: result.searches_left, resets_on: result.resets_on };
+      current_usage = {
+        ...current_usage,
+        searches_left: result.searches_left,
+        resets_on: result.resets_on,
+        free_searches_per_month: result.free_searches_per_month,
+      };
     } else {
       current_usage = {
         searches_left: result.searches_left,
         resets_on: result.resets_on,
         plan: result.searches_left === null ? "premium" : "free",
+        free_searches_per_month: result.free_searches_per_month,
       };
     }
     refresh_account();

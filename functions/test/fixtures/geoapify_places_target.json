@@ -1,0 +1,76 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Target Optical",
+        "country": "United States",
+        "state": "Ohio",
+        "city": "Hilliard",
+        "lon": -83.1352,
+        "lat": 40.0287,
+        "formatted": "Target Optical, 3600 Park Mill Run Drive, Hilliard, OH 43026, United States of America",
+        "address_line1": "Target Optical",
+        "address_line2": "3600 Park Mill Run Drive, Hilliard, OH 43026, United States of America",
+        "categories": ["commercial", "commercial.health_and_beauty.optician"],
+        "place_id": "51optical0001"
+      },
+      "geometry": { "type": "Point", "coordinates": [-83.1352, 40.0287] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Target",
+        "country": "United States",
+        "state": "Ohio",
+        "city": "Hilliard",
+        "lon": -83.1349,
+        "lat": 40.0289,
+        "formatted": "Target, 3600 Park Mill Run Drive, Hilliard, OH 43026, United States of America",
+        "address_line1": "Target",
+        "address_line2": "3600 Park Mill Run Drive, Hilliard, OH 43026, United States of America",
+        "categories": ["commercial", "commercial.department_store"],
+        "place_id": "51target0001"
+      },
+      "geometry": { "type": "Point", "coordinates": [-83.1349, 40.0289] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "TARGET",
+        "lon": -83.0921,
+        "lat": 40.0712,
+        "formatted": "TARGET, 3955 Sawmill Road, Columbus, OH 43235, United States of America",
+        "address_line1": "TARGET",
+        "address_line2": "3955 Sawmill Road, Columbus, OH 43235, United States of America",
+        "categories": ["commercial", "commercial.department_store"],
+        "place_id": "51target0002"
+      },
+      "geometry": { "type": "Point", "coordinates": [-83.0921, 40.0712] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Targeted Fitness",
+        "lon": -83.15,
+        "lat": 40.03,
+        "formatted": "Targeted Fitness, 1 Main Street, Hilliard, OH 43026, United States of America",
+        "address_line1": "Targeted Fitness",
+        "address_line2": "1 Main Street, Hilliard, OH 43026, United States of America",
+        "categories": ["service"],
+        "place_id": "51fitness0001"
+      },
+      "geometry": { "type": "Point", "coordinates": [-83.15, 40.03] }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Target",
+        "formatted": "Target, Nowhere",
+        "categories": ["commercial"]
+      },
+      "geometry": { "type": "Point", "coordinates": [-83.0, 40.0] }
+    }
+  ]
+}

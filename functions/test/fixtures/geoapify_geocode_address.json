@@ -1,0 +1,22 @@
+{
+  "results": [
+    {
+      "datasource": { "sourcename": "openstreetmap", "attribution": "© OpenStreetMap contributors", "license": "Open Database License" },
+      "country": "United States",
+      "country_code": "us",
+      "state": "Ohio",
+      "city": "Columbus",
+      "postcode": "43235",
+      "street": "Crown Plaza Drive",
+      "housenumber": "2060",
+      "lon": -83.0612,
+      "lat": 40.0952,
+      "result_type": "building",
+      "formatted": "2060 Crown Plaza Drive, Columbus, OH 43235, United States of America",
+      "address_line1": "2060 Crown Plaza Drive",
+      "address_line2": "Columbus, OH 43235, United States of America",
+      "place_id": "51crownplaza0001"
+    }
+  ],
+  "query": { "text": "2060 Crown Plaza Dr, Columbus, OH 43235" }
+}

@@ -1,0 +1,23 @@
+{
+  "sources": [
+    { "original_location": [-83.0612, 40.0952], "location": [-83.0612, 40.0952] },
+    { "original_location": [-83.1349, 40.0289], "location": [-83.1349, 40.0289] }
+  ],
+  "targets": [
+    { "original_location": [-83.0921, 40.0712], "location": [-83.0921, 40.0712] },
+    { "original_location": [-83.1588, 40.0334], "location": [-83.1588, 40.0334] }
+  ],
+  "sources_to_targets": [
+    [
+      { "distance": 4821, "time": 512.4, "source_index": 0, "target_index": 0 },
+      { "distance": 13650, "time": 1004, "source_index": 0, "target_index": 1 }
+    ],
+    [
+      null,
+      { "distance": null, "time": null, "source_index": 1, "target_index": 1 }
+    ]
+  ],
+  "units": "metric",
+  "distance_units": "meters",
+  "mode": "drive"
+}

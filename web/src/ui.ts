@@ -2,8 +2,8 @@
 
 import type { RouteResult, UsageSummary } from "./firebase_client";
 
-export const FREE_SEARCHES_PER_MONTH = 5;
 export const MAX_STOPS = 3;
+const SHARE_STATUS_MS = 3000;
 export const MAX_STOP_LENGTH = 60;
 
 export function get_element<T extends HTMLElement>(id: string): T {
@@ -102,6 +102,83 @@ export function render_stops(list: HTMLOListElement, stops: string[], handlers: 
   );
 }
 
+// ---- Sharing ----
+
+/** "<minutes> min, <miles> mi: start > stop > stop > end", plus the Apple Maps link on its own line. */
+export function share_text(result: RouteResult): string {
+  const start = result.legs[0]?.from_label ?? "";
+  const end = result.legs[result.legs.length - 1]?.to_label ?? result.end_label;
+  const places = [start, ...result.stops_in_order.map((stop) => stop.name), end].join(" > ");
+  const lines = [`${result.total_minutes} min, ${result.total_miles} mi: ${places}`];
+  if (result.apple_maps_url) {
+    lines.push(`Apple Maps: ${result.apple_maps_url}`);
+  }
+  return lines.join("\n");
+}
+
+let share_status_timer: number | undefined;
+
+function show_share_status(status: HTMLElement, text: string): void {
+  status.textContent = text;
+  status.hidden = false;
+  window.clearTimeout(share_status_timer);
+  share_status_timer = window.setTimeout(() => {
+    status.hidden = true;
+  }, SHARE_STATUS_MS);
+}
+
+async function copy_trip(result: RouteResult, status: HTMLElement): Promise<void> {
+  const text = `${share_text(result)}\nGoogle Maps: ${result.maps_url}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    show_share_status(status, "Trip link copied");
+  } catch {
+    show_share_status(status, "Couldn't copy the trip link");
+  }
+}
+
+/** Runs inside the tap handler so the share sheet is allowed to open. */
+function share_trip(result: RouteResult, status: HTMLElement): void {
+  if (typeof navigator.share === "function") {
+    navigator.share({ title: "My route", text: share_text(result), url: result.maps_url }).catch((error: unknown) => {
+      if ((error as { name?: string } | null)?.name === "AbortError") {
+        return;
+      }
+      void copy_trip(result, status);
+    });
+    return;
+  }
+  void copy_trip(result, status);
+}
+
+// ---- Attribution ----
+
+/** Google keeps its plain "Google Maps" line; other providers show their links. */
+function render_attribution(result: RouteResult): HTMLElement {
+  if (result.provider === "google") {
+    // Required attribution when Places and Routes results are shown without a Google map.
+    const google = create_element("p", "google_attribution", "Google Maps");
+    google.setAttribute("translate", "no");
+    return google;
+  }
+  const line = create_element("p", "map_attribution");
+  result.attribution.forEach((item, index) => {
+    if (index > 0) {
+      line.append(document.createTextNode(" · "));
+    }
+    if (item.url) {
+      const link = create_element("a", undefined, item.label);
+      link.href = item.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      line.append(link);
+    } else {
+      line.append(document.createTextNode(item.label));
+    }
+  });
+  return line;
+}
+
 // ---- Result card ----
 
 export function render_result(card: HTMLElement, result: RouteResult): void {
@@ -138,16 +215,28 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
     legs_list.append(item);
   });
 
+  const actions = create_element("div", "result_actions");
   const maps_link = create_element("a", "primary_button maps_button", "Open in Google Maps");
   maps_link.href = result.maps_url;
   maps_link.target = "_blank";
   maps_link.rel = "noopener noreferrer";
+  actions.append(maps_link);
+  if (result.apple_maps_url) {
+    const apple_link = create_element("a", "secondary_button result_action_button", "Open in Apple Maps");
+    apple_link.href = result.apple_maps_url;
+    apple_link.target = "_blank";
+    apple_link.rel = "noopener noreferrer";
+    actions.append(apple_link);
+  }
+  const share_button = create_element("button", "secondary_button result_action_button", "Share trip");
+  share_button.type = "button";
+  const share_status = create_element("p", "share_status");
+  share_status.setAttribute("role", "status");
+  share_status.hidden = true;
+  share_button.addEventListener("click", () => share_trip(result, share_status));
+  actions.append(share_button, share_status);
 
-  // Required attribution when Places and Routes results are shown without a Google map.
-  const attribution = create_element("p", "google_attribution", "Google Maps");
-  attribution.setAttribute("translate", "no");
-
-  card.replaceChildren(heading, totals, stops_list, legs_heading, legs_list, maps_link, attribution);
+  card.replaceChildren(heading, totals, stops_list, legs_heading, legs_list, actions, render_attribution(result));
   card.hidden = false;
 }
 
@@ -187,7 +276,7 @@ export function usage_line(usage: UsageSummary | null): string {
   if (usage.plan === "premium" || usage.searches_left === null) {
     return "Premium: unlimited searches";
   }
-  return `${usage.searches_left} of ${FREE_SEARCHES_PER_MONTH} free searches left this month`;
+  return `${usage.searches_left} of ${usage.free_searches_per_month} free searches left this month`;
 }
 
 export function render_account(view: AccountView): void {
@@ -227,10 +316,12 @@ export function friendly_error(error: unknown): FriendlyError {
 
   switch (short_code) {
     case "resource-exhausted": {
-      const reset = (details as { resets_on?: string } | undefined)?.resets_on;
+      const { resets_on: reset, free_searches_per_month: free } =
+        (details as { resets_on?: string; free_searches_per_month?: number } | undefined) ?? {};
       if (reset) {
+        const used_all = typeof free === "number" ? `all ${free} free searches` : "all your free searches";
         return {
-          text: `You've used all ${FREE_SEARCHES_PER_MONTH} free searches this month. They reset on ${format_reset_date(reset)}.`,
+          text: `You've used ${used_all} this month. They reset on ${format_reset_date(reset)}.`,
           show_sign_in: false,
         };
       }

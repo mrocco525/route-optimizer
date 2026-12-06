@@ -54,22 +54,35 @@ export interface RouteRequest {
   keep_order: boolean;
 }
 
+export type ProviderName = "google" | "geoapify";
+
+/** One piece of attribution text; url makes it a link. */
+export interface AttributionItem {
+  label: string;
+  url: string | null;
+}
+
 export interface RouteResult {
   total_minutes: number;
   total_miles: number;
-  stops_in_order: { query: string; name: string; address: string; place_id: string }[];
+  stops_in_order: { query: string; name: string; address: string; place_id: string | null }[];
   legs: { from_label: string; to_label: string; minutes: number; miles: number }[];
   maps_url: string;
+  apple_maps_url: string | null;
+  provider: ProviderName;
+  attribution: AttributionItem[];
   end_place_id: string;
   end_label: string;
   searches_left: number | null;
   resets_on: string;
+  free_searches_per_month: number;
 }
 
 export interface UsageSummary {
   searches_left: number | null;
   resets_on: string;
   plan: string;
+  free_searches_per_month: number;
 }
 
 // ---- Auth ----

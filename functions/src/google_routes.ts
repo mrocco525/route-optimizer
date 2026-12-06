@@ -2,7 +2,8 @@
 // https://developers.google.com/maps/documentation/routes/compute_route_matrix
 
 import { ROUTE_MATRIX_FIELD_MASK, ROUTE_MATRIX_URL, ROUTING_PREFERENCE } from "./config";
-import { GoogleApiError, post_google_json } from "./google_http";
+import { post_google_json } from "./google_http";
+import { MapApiError } from "./map_api_error";
 import { index_matrix_elements, type RouteMatrixElement } from "./matrix_parsing";
 import type { LegCost } from "./types";
 
@@ -37,7 +38,7 @@ export async function compute_route_matrix(
     "Route Matrix",
   );
   if (!Array.isArray(response)) {
-    throw new GoogleApiError("Route Matrix returned an unexpected response", 200);
+    throw new MapApiError("Route Matrix returned an unexpected response", 200);
   }
   return index_matrix_elements(response as RouteMatrixElement[]);
 }

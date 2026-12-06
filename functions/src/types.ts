@@ -1,5 +1,7 @@
 // Shared types. No runtime code.
 
+import type { ProviderName } from "./config";
+
 export interface LatLng {
   lat: number;
   lng: number;
@@ -16,7 +18,7 @@ export interface RouteRequest {
   keep_order: boolean;
 }
 
-/** A place as returned by Places Text Search, reduced to what we use. */
+/** A place as returned by a map provider, reduced to what we use. `id` is provider-scoped. */
 export interface Place {
   id: string;
   name: string;
@@ -41,7 +43,14 @@ export interface StopInOrder {
   query: string;
   name: string;
   address: string;
-  place_id: string;
+  /** Google place ID, or null for providers without one. */
+  place_id: string | null;
+}
+
+/** One piece of attribution text; url makes it a link. */
+export interface AttributionItem {
+  label: string;
+  url: string | null;
 }
 
 export interface RouteResult {
@@ -50,14 +59,20 @@ export interface RouteResult {
   stops_in_order: StopInOrder[];
   legs: RouteLeg[];
   maps_url: string;
+  /** null when SHOW_APPLE_MAPS_LINK is off. */
+  apple_maps_url: string | null;
+  provider: ProviderName;
+  attribution: AttributionItem[];
   end_place_id: string;
   end_label: string;
   searches_left: number | null;
   resets_on: string;
+  free_searches_per_month: number;
 }
 
 export interface UsageSummary {
   searches_left: number | null;
   resets_on: string;
   plan: string;
+  free_searches_per_month: number;
 }
