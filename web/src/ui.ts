@@ -1,0 +1,266 @@
+// DOM rendering helpers. No Firebase calls here.
+
+import type { RouteResult, UsageSummary } from "./firebase_client";
+
+export const FREE_SEARCHES_PER_MONTH = 5;
+export const MAX_STOPS = 3;
+export const MAX_STOP_LENGTH = 60;
+
+export function get_element<T extends HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) {
+    throw new Error(`Missing element #${id}`);
+  }
+  return element as T;
+}
+
+function create_element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  class_name?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  if (class_name) {
+    element.className = class_name;
+  }
+  if (text !== undefined) {
+    element.textContent = text;
+  }
+  return element;
+}
+
+// ---- Dates and numbers ----
+
+/** "2027-01-01" -> "January 1, 2027" (the date is a UTC calendar day). */
+export function format_reset_date(resets_on: string): string {
+  const date = new Date(`${resets_on}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) {
+    return resets_on;
+  }
+  return date.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+function format_minutes(minutes: number): string {
+  if (minutes < 60) {
+    return `${minutes} min`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours} hr` : `${hours} hr ${rest} min`;
+}
+
+function format_miles(miles: number): string {
+  return `${miles.toFixed(1)} mi`;
+}
+
+// ---- Stops list ----
+
+export interface StopHandlers {
+  on_input: (index: number, value: string) => void;
+  on_remove: (index: number) => void;
+  on_move: (index: number, direction: -1 | 1) => void;
+}
+
+function icon_button(label: string, symbol: string, disabled: boolean, on_click: () => void): HTMLButtonElement {
+  const button = create_element("button", "icon_button", symbol);
+  button.type = "button";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.disabled = disabled;
+  button.addEventListener("click", on_click);
+  return button;
+}
+
+export function render_stops(list: HTMLOListElement, stops: string[], handlers: StopHandlers): void {
+  list.replaceChildren(
+    ...stops.map((value, index) => {
+      const item = create_element("li", "stop_row");
+      const number = create_element("span", "stop_number", String(index + 1));
+      number.setAttribute("aria-hidden", "true");
+
+      const input = create_element("input", "text_input stop_input");
+      input.type = "text";
+      input.value = value;
+      input.maxLength = MAX_STOP_LENGTH;
+      input.id = `stop_input_${index}`;
+      input.placeholder = index === 0 ? "Target" : index === 1 ? "Whole Foods" : "Another store";
+      input.setAttribute("aria-label", `Stop ${index + 1}`);
+      input.autocomplete = "off";
+      input.enterKeyHint = "next";
+      input.addEventListener("input", () => handlers.on_input(index, input.value));
+
+      const controls = create_element("div", "stop_controls");
+      controls.append(
+        icon_button(`Move stop ${index + 1} up`, "↑", index === 0, () => handlers.on_move(index, -1)),
+        icon_button(`Move stop ${index + 1} down`, "↓", index === stops.length - 1, () => handlers.on_move(index, 1)),
+        icon_button(`Remove stop ${index + 1}`, "✕", stops.length === 1, () => handlers.on_remove(index)),
+      );
+
+      item.append(number, input, controls);
+      return item;
+    }),
+  );
+}
+
+// ---- Result card ----
+
+export function render_result(card: HTMLElement, result: RouteResult): void {
+  const heading = create_element("h2", "card_title", "Fastest route");
+
+  const totals = create_element("p", "result_totals");
+  totals.append(
+    create_element("span", "result_minutes", format_minutes(result.total_minutes)),
+    create_element("span", "result_miles", format_miles(result.total_miles)),
+  );
+
+  const stops_list = create_element("ol", "result_stops");
+  result.stops_in_order.forEach((stop) => {
+    const item = create_element("li", "result_stop");
+    item.append(
+      create_element("span", "result_stop_query", stop.query),
+      create_element("span", "result_stop_name", stop.name),
+      create_element("span", "result_stop_address", stop.address),
+    );
+    stops_list.append(item);
+  });
+
+  const legs_heading = create_element("h3", "result_subtitle", "Each leg");
+  const legs_list = create_element("ul", "result_legs");
+  result.legs.forEach((leg) => {
+    const item = create_element("li", "result_leg");
+    const route = create_element("span", "result_leg_route");
+    route.append(
+      create_element("span", "result_leg_place", leg.from_label),
+      document.createTextNode(" → "),
+      create_element("span", "result_leg_place", leg.to_label),
+    );
+    item.append(route, create_element("span", "result_leg_time", `${format_minutes(leg.minutes)} · ${format_miles(leg.miles)}`));
+    legs_list.append(item);
+  });
+
+  const maps_link = create_element("a", "primary_button maps_button", "Open in Google Maps");
+  maps_link.href = result.maps_url;
+  maps_link.target = "_blank";
+  maps_link.rel = "noopener noreferrer";
+
+  // Required attribution when Places and Routes results are shown without a Google map.
+  const attribution = create_element("p", "google_attribution", "Google Maps");
+  attribution.setAttribute("translate", "no");
+
+  card.replaceChildren(heading, totals, stops_list, legs_heading, legs_list, maps_link, attribution);
+  card.hidden = false;
+}
+
+// ---- Messages ----
+
+export function show_message(text: string, options: { show_sign_in?: boolean; tone?: "error" | "info" } = {}): void {
+  const box = get_element<HTMLDivElement>("message_box");
+  get_element<HTMLParagraphElement>("message_text").textContent = text;
+  get_element<HTMLButtonElement>("message_sign_in_button").hidden = !options.show_sign_in;
+  box.dataset.tone = options.tone ?? "error";
+  box.hidden = false;
+}
+
+export function clear_message(): void {
+  get_element<HTMLDivElement>("message_box").hidden = true;
+}
+
+export function set_busy(busy: boolean, label = "Finding fastest route…"): void {
+  const button = get_element<HTMLButtonElement>("find_button");
+  button.disabled = busy;
+  button.setAttribute("aria-busy", String(busy));
+  get_element("find_spinner").hidden = !busy;
+  get_element("find_label").textContent = busy ? label : "Find fastest route";
+}
+
+// ---- Account ----
+
+export type AccountView =
+  | { state: "loading" }
+  | { state: "signed_out" }
+  | { state: "signed_in"; email: string; uid: string; usage: UsageSummary | null };
+
+export function usage_line(usage: UsageSummary | null): string {
+  if (!usage) {
+    return "";
+  }
+  if (usage.plan === "premium" || usage.searches_left === null) {
+    return "Premium: unlimited searches";
+  }
+  return `${usage.searches_left} of ${FREE_SEARCHES_PER_MONTH} free searches left this month`;
+}
+
+export function render_account(view: AccountView): void {
+  get_element("auth_loading").hidden = view.state !== "loading";
+  get_element("sign_in_button").hidden = view.state !== "signed_out";
+  get_element("signed_in_box").hidden = view.state !== "signed_in";
+  const uid_text = get_element("uid_text");
+  if (view.state === "signed_in") {
+    get_element("account_email").textContent = view.email;
+    get_element("usage_text").textContent = usage_line(view.usage);
+    uid_text.textContent = `User ID: ${view.uid}`;
+    uid_text.hidden = false;
+  } else {
+    uid_text.textContent = "";
+    uid_text.hidden = true;
+  }
+}
+
+// ---- Errors ----
+
+interface CallableErrorLike {
+  code?: string;
+  message?: string;
+  details?: unknown;
+}
+
+export interface FriendlyError {
+  text: string;
+  show_sign_in: boolean;
+}
+
+/** Maps Firebase callable and auth errors to a message for the user. */
+export function friendly_error(error: unknown): FriendlyError {
+  const { code = "", message = "", details } = (error ?? {}) as CallableErrorLike;
+  const short_code = code.replace(/^(functions|auth)\//, "");
+  const server_message = message && message !== short_code && message !== "internal" ? message : "";
+
+  switch (short_code) {
+    case "resource-exhausted": {
+      const reset = (details as { resets_on?: string } | undefined)?.resets_on;
+      if (reset) {
+        return {
+          text: `You've used all ${FREE_SEARCHES_PER_MONTH} free searches this month. They reset on ${format_reset_date(reset)}.`,
+          show_sign_in: false,
+        };
+      }
+      return { text: server_message || "Route Optimizer is busy today. Please try again tomorrow.", show_sign_in: false };
+    }
+    case "not-found":
+      return { text: server_message || "Couldn't find one of your places. Check the spelling and try again.", show_sign_in: false };
+    case "invalid-argument":
+      return { text: server_message || "Something in the form needs fixing. Check it and try again.", show_sign_in: false };
+    case "unauthenticated":
+      return { text: "Sign in with Google to search.", show_sign_in: true };
+    case "unavailable":
+    case "deadline-exceeded":
+      return { text: "The maps service had a problem, try again.", show_sign_in: false };
+    case "popup-closed-by-user":
+    case "cancelled-popup-request":
+    case "user-cancelled":
+      return { text: "Sign-in was cancelled. Sign in with Google to search.", show_sign_in: true };
+    case "popup-blocked":
+      return { text: "Your browser blocked the sign-in window. Allow pop-ups or try again.", show_sign_in: true };
+    case "network-request-failed":
+      return { text: "You seem to be offline. Check your connection and try again.", show_sign_in: false };
+    default:
+      break;
+  }
+  if (short_code === "internal" && server_message) {
+    return { text: server_message, show_sign_in: false };
+  }
+  if (!navigator.onLine || short_code === "internal" || error instanceof TypeError) {
+    return { text: "Couldn't reach Route Optimizer. Check your connection and try again.", show_sign_in: false };
+  }
+  return { text: server_message || "Something went wrong. Please try again.", show_sign_in: false };
+}

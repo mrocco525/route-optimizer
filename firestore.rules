@@ -1,0 +1,22 @@
+rules_version = '2';
+
+// Clients may only read their own usage and user documents.
+// All writes happen in Cloud Functions through the Admin SDK, which bypasses these rules.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /usage/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Everything else, including app_usage, is closed to clients.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

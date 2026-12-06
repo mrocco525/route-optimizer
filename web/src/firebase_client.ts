@@ -1,0 +1,150 @@
+// Firebase setup: app, Google sign-in and the callable functions.
+
+import { initializeApp } from "firebase/app";
+import {
+  GoogleAuthProvider,
+  connectAuthEmulator,
+  getAuth,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from "firebase/auth";
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+
+export const FUNCTIONS_REGION = "us-central1";
+const EMULATOR_HOST = "127.0.0.1";
+
+const firebase_config = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+};
+
+const app = initializeApp(firebase_config);
+const auth = getAuth(app);
+const functions = getFunctions(app, FUNCTIONS_REGION);
+
+export const USING_EMULATORS = import.meta.env.DEV && import.meta.env.VITE_USE_EMULATORS === "true";
+
+if (USING_EMULATORS) {
+  connectAuthEmulator(auth, `http://${EMULATOR_HOST}:9099`, { disableWarnings: true });
+  connectFunctionsEmulator(functions, EMULATOR_HOST, 5001);
+  // The app reads Firestore only through the functions today; this keeps any direct
+  // reads pointed at the emulator too. Loaded lazily so production never ships it.
+  void import("firebase/firestore").then(({ connectFirestoreEmulator, getFirestore }) => {
+    connectFirestoreEmulator(getFirestore(app), EMULATOR_HOST, 8080);
+  });
+}
+
+// ---- Types shared with the functions ----
+
+export type StartInput = { kind: "coords"; lat: number; lng: number } | { kind: "text"; text: string };
+export type EndInput = { kind: "text"; text: string } | { kind: "place_id"; place_id: string; label: string };
+
+export interface RouteRequest {
+  start: StartInput;
+  end: EndInput;
+  stops: string[];
+  keep_order: boolean;
+}
+
+export interface RouteResult {
+  total_minutes: number;
+  total_miles: number;
+  stops_in_order: { query: string; name: string; address: string; place_id: string }[];
+  legs: { from_label: string; to_label: string; minutes: number; miles: number }[];
+  maps_url: string;
+  end_place_id: string;
+  end_label: string;
+  searches_left: number | null;
+  resets_on: string;
+}
+
+export interface UsageSummary {
+  searches_left: number | null;
+  resets_on: string;
+  plan: string;
+}
+
+// ---- Auth ----
+
+/** Phones, tablets and the home-screen app use redirect; desktop browsers use a popup. */
+export function should_use_redirect(): boolean {
+  const standalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const user_agent = navigator.userAgent;
+  const mobile = /Android|iPhone|iPad|iPod|Mobile|Silk|Kindle/i.test(user_agent);
+  const ipad_os = /Macintosh/.test(user_agent) && navigator.maxTouchPoints > 1;
+  return standalone || mobile || ipad_os;
+}
+
+function google_provider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  return provider;
+}
+
+/**
+ * Starts Google sign-in. Resolves to the user after a popup, or never resolves after a
+ * redirect because the page navigates away.
+ */
+export async function sign_in_with_google(): Promise<User | null> {
+  if (should_use_redirect()) {
+    await signInWithRedirect(auth, google_provider());
+    return null;
+  }
+  const credential = await signInWithPopup(auth, google_provider());
+  return credential.user;
+}
+
+/** Finishes a redirect sign-in, if one is in progress. Errors are returned, not thrown. */
+export async function finish_redirect_sign_in(): Promise<unknown | null> {
+  try {
+    await getRedirectResult(auth);
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
+
+/** Resolves with the first auth state, then keeps calling `listener` on changes. */
+export function watch_auth_state(listener: (user: User | null) => void): Promise<User | null> {
+  return new Promise((resolve) => {
+    let first = true;
+    onAuthStateChanged(auth, (user) => {
+      if (first) {
+        first = false;
+        resolve(user);
+      }
+      listener(user);
+    });
+  });
+}
+
+export function sign_out_user(): Promise<void> {
+  return signOut(auth);
+}
+
+// ---- Callables ----
+
+const find_best_route_callable = httpsCallable<RouteRequest, RouteResult>(functions, "find_best_route", {
+  timeout: 70_000,
+});
+const get_usage_callable = httpsCallable<void, UsageSummary>(functions, "get_usage", { timeout: 20_000 });
+
+export async function find_best_route(request: RouteRequest): Promise<RouteResult> {
+  const result = await find_best_route_callable(request);
+  return result.data;
+}
+
+export async function get_usage(): Promise<UsageSummary> {
+  const result = await get_usage_callable();
+  return result.data;
+}

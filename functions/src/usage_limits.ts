@@ -1,0 +1,119 @@
+// Per-user monthly limits and the whole-app daily cap, enforced in Firestore transactions.
+//
+// Documents:
+//   usage/{uid}            { month_key: "YYYY-MM", search_count, updated_at }
+//   users/{uid}            { plan: "premium" }  (set by hand in the console)
+//   app_usage/{YYYY-MM-DD} { search_count }
+
+import { FieldValue, type DocumentData, type Firestore } from "firebase-admin/firestore";
+import { HttpsError } from "firebase-functions/v2/https";
+import { FREE_PLAN, FREE_SEARCHES_PER_MONTH, GLOBAL_DAILY_SEARCH_CAP, PREMIUM_PLAN } from "./config";
+import type { UsageSummary } from "./types";
+import { day_key, month_key, resets_on } from "./usage_dates";
+
+export interface Reservation extends UsageSummary {
+  month_key: string;
+}
+
+function plan_of(user_data: DocumentData | undefined): string {
+  return user_data?.plan === PREMIUM_PLAN ? PREMIUM_PLAN : FREE_PLAN;
+}
+
+function count_this_month(usage_data: DocumentData | undefined, current_month: string): number {
+  if (!usage_data || usage_data.month_key !== current_month) {
+    return 0;
+  }
+  const count = usage_data.search_count;
+  return typeof count === "number" && Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+/**
+ * Reserves one search before any Google call. Throws "resource-exhausted" when the whole app hit
+ * GLOBAL_DAILY_SEARCH_CAP today, or when a free user used all monthly searches. Premium users
+ * skip the monthly limit but still count toward the daily cap.
+ */
+export async function reserve_search(db: Firestore, uid: string, now: Date = new Date()): Promise<Reservation> {
+  const current_month = month_key(now);
+  const reset_date = resets_on(now);
+  const usage_ref = db.collection("usage").doc(uid);
+  const user_ref = db.collection("users").doc(uid);
+  const app_usage_ref = db.collection("app_usage").doc(day_key(now));
+
+  return db.runTransaction(async (transaction) => {
+    const [usage_snapshot, user_snapshot, app_usage_snapshot] = await transaction.getAll(
+      usage_ref,
+      user_ref,
+      app_usage_ref,
+    );
+
+    const app_count_raw = app_usage_snapshot.get("search_count");
+    const app_count = typeof app_count_raw === "number" ? app_count_raw : 0;
+    if (app_count >= GLOBAL_DAILY_SEARCH_CAP) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "Route Optimizer is busy today and has paused new searches. Please try again tomorrow.",
+        { reason: "daily_cap" },
+      );
+    }
+
+    const plan = plan_of(user_snapshot.data());
+    const used = count_this_month(usage_snapshot.data(), current_month);
+    if (plan !== PREMIUM_PLAN && used >= FREE_SEARCHES_PER_MONTH) {
+      throw new HttpsError(
+        "resource-exhausted",
+        `You've used all ${FREE_SEARCHES_PER_MONTH} free searches this month.`,
+        { reason: "monthly_limit", searches_left: 0, resets_on: reset_date },
+      );
+    }
+
+    const new_count = used + 1;
+    transaction.set(usage_ref, {
+      month_key: current_month,
+      search_count: new_count,
+      updated_at: FieldValue.serverTimestamp(),
+    });
+    transaction.set(app_usage_ref, { search_count: app_count + 1 }, { merge: true });
+
+    return {
+      month_key: current_month,
+      plan,
+      resets_on: reset_date,
+      searches_left: plan === PREMIUM_PLAN ? null : Math.max(0, FREE_SEARCHES_PER_MONTH - new_count),
+    };
+  });
+}
+
+/**
+ * Gives back a reserved search after a failure. Never goes below 0 and only touches the month the
+ * search was reserved in. The daily app count is left alone because Google may have been called.
+ */
+export async function refund_search(db: Firestore, uid: string, reserved_month_key: string): Promise<void> {
+  const usage_ref = db.collection("usage").doc(uid);
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(usage_ref);
+    const used = count_this_month(snapshot.data(), reserved_month_key);
+    if (used <= 0) {
+      return;
+    }
+    transaction.update(usage_ref, {
+      search_count: used - 1,
+      updated_at: FieldValue.serverTimestamp(),
+    });
+  });
+}
+
+/** Reads the user's remaining searches without using one. */
+export async function get_usage_summary(db: Firestore, uid: string, now: Date = new Date()): Promise<UsageSummary> {
+  const current_month = month_key(now);
+  const [usage_snapshot, user_snapshot] = await db.getAll(
+    db.collection("usage").doc(uid),
+    db.collection("users").doc(uid),
+  );
+  const plan = plan_of(user_snapshot.data());
+  const used = count_this_month(usage_snapshot.data(), current_month);
+  return {
+    plan,
+    resets_on: resets_on(now),
+    searches_left: plan === PREMIUM_PLAN ? null : Math.max(0, FREE_SEARCHES_PER_MONTH - used),
+  };
+}
