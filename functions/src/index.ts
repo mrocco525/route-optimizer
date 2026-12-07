@@ -11,15 +11,12 @@ import {
   DEFAULT_GOOGLE_TIMING,
   DEFAULT_GOOGLE_TIMING_DAILY_CAP,
   DEFAULT_MAP_PROVIDER,
-  GAS_PRICE_DAILY_CAP,
   GOOGLE_SIGN_IN_PROVIDER,
   MAP_DAILY_CAP,
   REGION,
-  SHOW_GAS_PRICES,
   REVERSE_GEOCODE_DAILY_CAP,
   type ProviderName,
 } from "./config";
-import { create_fuel_price_lookup } from "./fuel_prices";
 import { MapApiError } from "./map_api_error";
 import { render_route_map } from "./route_map";
 import { create_provider, free_searches_for, parse_provider_name } from "./providers/select_provider";
@@ -133,14 +130,9 @@ export const find_best_route = onCall(
         { enabled: GOOGLE_TIMING.value(), api_key: GOOGLE_MAPS_API_KEY.value() },
         create_firestore_timing_counter(db, GOOGLE_TIMING_DAILY_CAP.value()),
       );
-      const fuel_lookup = create_fuel_price_lookup(
-        { enabled: SHOW_GAS_PRICES, api_key: GOOGLE_MAPS_API_KEY.value() },
-        create_firestore_daily_counter(db, "fuel_price_calls", GAS_PRICE_DAILY_CAP),
-      );
       const { route } = await plan_route(provider, route_request, {
         branch_cache: create_firestore_branch_cache(db),
         route_timer,
-        fuel_lookup,
         time_factor: parse_time_factor(GEOAPIFY_TIME_FACTOR.value()),
         stats,
       });

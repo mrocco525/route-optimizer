@@ -44,7 +44,7 @@ import {
   type SavedEnd,
   type SavedTrip,
 } from "./saved_trips";
-import { suggest_stops } from "./store_suggestions";
+import { load_all_stores, suggest_stops } from "./store_suggestions";
 import { DEFAULT_DWELL_MINUTES, departure_ms, phone_time_zone, trip_times } from "./trip_times";
 
 const HOME_STORAGE_KEY = "route_optimizer_home";
@@ -772,6 +772,8 @@ async function start_app(): Promise<void> {
   refresh_location();
   render_account({ state: "loading" });
   register_service_worker();
+  // The full store list for the autofill, in the background so the page shows first.
+  void load_all_stores();
 
   const redirect_error = await finish_redirect_sign_in();
   const first_user = await watch_auth_state((user) => {

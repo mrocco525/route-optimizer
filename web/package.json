@@ -11,7 +11,8 @@
     "smoke": "node scripts/smoke_test.mjs",
     "check:frontend": "node scripts/frontend_check.mjs",
     "check:pwa": "node scripts/pwa_check.mjs",
-    "screenshots": "node scripts/ui_screenshots.mjs"
+    "screenshots": "node scripts/ui_screenshots.mjs",
+    "stores": "node scripts/build_store_list.mjs"
   },
   "dependencies": {
     "@fontsource-variable/overpass": "^5.3.1",

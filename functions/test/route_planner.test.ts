@@ -352,7 +352,7 @@ describe("plan_route stop locks", () => {
   });
 });
 
-// ---- Round trips, "any" stops, gas prices, alternatives, opening hours ----
+// ---- Round trips, "any" stops, alternatives, opening hours ----
 
 describe("plan_route round trip", () => {
   it("ends at the start without looking the end up", async () => {
@@ -379,29 +379,21 @@ describe("plan_route round trip", () => {
   });
 });
 
-describe("plan_route any-kind stops and gas prices", () => {
+describe("plan_route any-kind stops", () => {
   const STATIONS: Place[] = [
     { id: "p_gas1", name: "Speedway", address: "1 Fuel Rd, Columbus, OH", location: { lat: 40.08, lng: -83.08 }, business_status: null },
     { id: "p_gas2", name: "Shell", address: "2 Fuel Rd, Hilliard, OH", location: { lat: 40.04, lng: -83.14 }, business_status: null },
   ];
 
-  it("searches the category, labels the stop and attaches gas prices for both stations", async () => {
+  it("searches the category and labels the stop", async () => {
     BRANCHES["category:gas"] = STATIONS;
     const provider = fake_provider("geoapify");
-    const looked_up: string[] = [];
-    const fuel_lookup = async (station: { name: string }) => {
-      looked_up.push(station.name);
-      return [{ label: "Regular", price: station.name === "Speedway" ? 2.899 : 3.049, updated_at: null }];
-    };
-    const { route } = await plan_route(provider, { ...REQUEST, stops: ["gas", "Target"] }, { ...OPTIONS, fuel_lookup });
+    const { route } = await plan_route(provider, { ...REQUEST, stops: ["gas", "Target"] }, OPTIONS);
     expect(provider.searched).toContain("category:gas");
     const gas = route.stops_in_order.find((stop) => stop.query === "gas")!;
     expect(gas.category_label).toBe("Any gas station");
     expect(["Speedway", "Shell"]).toContain(gas.name);
-    expect(gas.fuel_prices?.[0].label).toBe("Regular");
-    expect(looked_up.sort()).toEqual(["Shell", "Speedway"]);
-    const alternative = route.alternatives.find((alt) => alt.stop_query === "gas")!;
-    expect(alternative.route.stops_in_order.find((stop) => stop.query === "gas")?.fuel_prices).not.toBeNull();
+    expect(route.alternatives.some((alt) => alt.stop_query === "gas")).toBe(true);
   });
 
   it("names the kind of place it couldn't find", async () => {
@@ -411,14 +403,6 @@ describe("plan_route any-kind stops and gas prices", () => {
     );
   });
 
-  it("never fails the search when gas prices fail", async () => {
-    BRANCHES["category:gas"] = STATIONS;
-    const fuel_lookup = async () => {
-      throw new Error("Google down");
-    };
-    const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, stops: ["gas"] }, { ...OPTIONS, fuel_lookup });
-    expect(route.stops_in_order[0].fuel_prices).toBeNull();
-  });
 });
 
 describe("plan_route alternatives", () => {

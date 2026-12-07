@@ -111,7 +111,7 @@ for (const run of RUNS) {
     console.log(`      searches left: ${result.searches_left}`);
     console.log(`      maps_url (${result.maps_url.length} chars): ${result.maps_url}`);
     result.stops_in_order.forEach((stop) => {
-      const extras = [stop.hours?.note, stop.fuel_prices?.map((fuel) => `${fuel.label} $${fuel.price}`).join(", ")].filter(Boolean);
+      const extras = [stop.hours?.note].filter(Boolean);
       if (extras.length > 0) {
         console.log(`      ${stop.name}: ${extras.join(" | ")}`);
       }

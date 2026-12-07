@@ -12,7 +12,6 @@ import {
   SHOW_APPLE_MAPS_LINK,
   type ProviderName,
 } from "./config";
-import type { FuelPrice, FuelPriceLookup } from "./fuel_prices";
 import { build_apple_maps_url, build_maps_url, type MapsDestination, type MapsLinkInput, type MapsOrigin } from "./maps_link";
 import { needed_pairs, pair_key, plan_matrix_requests } from "./matrix_plan";
 import { check_hours, wall_clock } from "./opening_hours_check";
@@ -93,8 +92,6 @@ export interface PlanOptions {
   branch_cache?: BranchCache | null;
   /** Times the winning route when the provider isn't Google. Absent means padded times. */
   route_timer?: RouteTimer | null;
-  /** Gas prices for gas-station stops. Absent means no prices. Failures never fail a search. */
-  fuel_lookup?: FuelPriceLookup | null;
   /** Multiplies Geoapify's free-flow times when Google timing isn't used. */
   time_factor: number;
   stats?: SearchStats;
@@ -340,24 +337,8 @@ async function plan_route_inner(
   stats.raw_total_seconds = plan.total_seconds;
   stats.raw_total_meters = plan.total_meters;
 
-  // Step 7b: time the winning route, and look up gas prices, at the same time. Google's own matrix
-  // needs no second opinion. Neither ever fails the search.
-  const fuel_stations = new Map<string, BranchNode>();
-  for (const branch of all_branches) {
-    if (categories[branch.stop_index]?.id === "gas") {
-      fuel_stations.set(branch.place.id, branch);
-    }
-  }
-  const fuel_lookup = options.fuel_lookup ?? null;
-  const fuel_started = Promise.all(
-    [...fuel_stations.values()].map(async (branch): Promise<[string, FuelPrice[] | null]> => [
-      branch.place.id,
-      fuel_lookup
-        ? await fuel_lookup({ name: branch.place.name, address: branch.place.address, location: branch.place.location }).catch(() => null)
-        : null,
-    ]),
-  );
-
+  // Step 7b: time the winning route. Google's own matrix needs no second opinion, and a
+  // timing failure never fails the search.
   let outcome: TimingOutcome | null = null;
   if (provider.provider_name !== "google") {
     if (options.route_timer) {
@@ -378,7 +359,6 @@ async function plan_route_inner(
   stats.timing_source = shown.source;
   stats.shown_total_seconds = shown.total.seconds;
   stats.shown_total_meters = shown.total.meters;
-  const fuel_by_place = new Map(await fuel_started);
 
   // Step 8 and 10: shape the response.
   const start_label = start.kind === "coords" ? "Your location" : (start_place as Place).name;
@@ -444,7 +424,6 @@ async function plan_route_inner(
         location: branch.place.location,
         category_label: categories[branch.stop_index]?.label ?? null,
         hours: hours.status === "unknown" ? null : hours,
-        fuel_prices: fuel_by_place.get(branch.place.id) ?? null,
       };
     });
     const total = sum_legs(view_legs);

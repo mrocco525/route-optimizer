@@ -1200,12 +1200,6 @@ select {
   font-weight: 700;
 }
 
-.result_stop_fuel {
-  font-size: 0.9rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
 .swap_button {
   align-self: flex-start;
   display: flex;

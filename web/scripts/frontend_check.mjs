@@ -145,6 +145,22 @@ try {
   await layout_checks(page, "390x844 form");
   await page.screenshot({ path: join(SHOTS, "390_form.png"), fullPage: true });
 
+  // Autofill: a popular chain, and a lesser-known one that only the full list has.
+  await page.locator("#stop_input_0").pressSequentially("tar");
+  const first_suggestion = await page.locator("#stop_input_0_suggestions .suggestion_label").first().textContent({ timeout: 5000 });
+  record("autofill: tar suggests Target", first_suggestion === "Target", first_suggestion ?? "");
+  await page.fill("#stop_input_0", "");
+  await page.locator("#stop_input_0").pressSequentially("naf naf");
+  const lesser_known = await page
+    .locator("#stop_input_0_suggestions .suggestion_label", { hasText: "Naf Naf Grill" })
+    .first()
+    .waitFor({ timeout: 10000 })
+    .then(() => true, () => false);
+  record("autofill: the full store list loads (naf naf suggests Naf Naf Grill)", lesser_known);
+  await page.screenshot({ path: join(SHOTS, "390_autofill.png") });
+  await page.fill("#stop_input_0", "");
+  await page.press("#stop_input_0", "Escape");
+
   if (ERRORS_ONLY) {
     await sign_in_through_popup(page, `errors.check.${Date.now()}@example.com`, "#sign_in_button");
     await page.waitForSelector("#uid_text:not([hidden])");

@@ -5,7 +5,6 @@ vi.mock("firebase-functions", () => ({
   logger: { error: (...args: unknown[]) => logged.push(args), info: () => undefined },
 }));
 
-import { create_fuel_price_lookup, FUEL_FIELD_MASK, fuel_search_body, parse_fuel_prices } from "../src/fuel_prices";
 import { check_hours, format_clock, wall_clock } from "../src/opening_hours_check";
 import { create_geoapify_provider, to_geoapify_place } from "../src/providers/geoapify_provider";
 import { render_route_map, route_line, static_map_body, thin_line } from "../src/route_map";
@@ -80,61 +79,6 @@ describe("opening hours", () => {
     expect(check_hours("24/7", at(3), at(3, 15))).toEqual({ status: "open", note: "Open 24 hours" });
     expect(check_hours(null, at(3), at(3, 15)).status).toBe("unknown");
     expect(check_hours("ask the manager", at(3), at(3, 15)).status).toBe("unknown");
-  });
-});
-
-describe("gas prices", () => {
-  const RESPONSE = {
-    places: [
-      {
-        id: "g1",
-        fuelOptions: {
-          fuelPrices: [
-            { type: "PREMIUM", price: { currencyCode: "USD", units: "3", nanos: 790000000 }, updateTime: "2026-12-07T14:00:00Z" },
-            { type: "REGULAR_UNLEADED", price: { currencyCode: "USD", units: "2", nanos: 899000000 }, updateTime: "2026-12-07T14:00:00Z" },
-            { type: "DIESEL", price: { currencyCode: "CAD", units: "4" } },
-            { type: "LPG", price: { currencyCode: "USD", units: "1" } },
-          ],
-        },
-      },
-    ],
-  };
-
-  it("keeps US dollar prices, Regular first", () => {
-    expect(parse_fuel_prices(RESPONSE)).toEqual([
-      { label: "Regular", price: 2.899, updated_at: "2026-12-07T14:00:00Z" },
-      { label: "Premium", price: 3.79, updated_at: "2026-12-07T14:00:00Z" },
-    ]);
-    expect(parse_fuel_prices({ places: [] })).toEqual([]);
-    expect(parse_fuel_prices(null)).toEqual([]);
-  });
-
-  it("asks only for fuelOptions, for the station's name and address near its spot", () => {
-    expect(FUEL_FIELD_MASK).toBe("places.id,places.fuelOptions");
-    expect(fuel_search_body({ name: "Speedway", address: "1 Fuel Rd", location: { lat: 40, lng: -83 } })).toEqual({
-      textQuery: "Speedway, 1 Fuel Rd",
-      pageSize: 1,
-      locationBias: { circle: { center: { latitude: 40, longitude: -83 }, radius: 150 } },
-    });
-  });
-
-  it("stops at the daily cap, when turned off, and on errors", async () => {
-    const station = { name: "Speedway", address: "1 Fuel Rd", location: { lat: 40, lng: -83 } };
-    let calls = 0;
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      calls += 1;
-      expect((init.headers as Record<string, string>)["X-Goog-FieldMask"]).toBe(FUEL_FIELD_MASK);
-      return new Response(JSON.stringify(RESPONSE), { status: 200 });
-    });
-    let left = 1;
-    const counter = { reserve: async () => left-- > 0 };
-    const lookup = create_fuel_price_lookup({ enabled: true, api_key: "k" }, counter);
-    expect((await lookup(station))?.[0].price).toBe(2.899);
-    expect(await lookup(station)).toBeNull();
-    expect(calls).toBe(1);
-    expect(await create_fuel_price_lookup({ enabled: false, api_key: "k" }, counter)(station)).toBeNull();
-    vi.stubGlobal("fetch", async () => new Response("denied", { status: 403 }));
-    expect(await create_fuel_price_lookup({ enabled: true, api_key: "k" }, { reserve: async () => true })(station)).toBeNull();
   });
 });
 

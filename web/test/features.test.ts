@@ -112,3 +112,36 @@ describe("arrival times", () => {
     expect(finish_line(new Date(2026, 11, 8, 0, 20).getTime(), now, true)).toBe("Back by 12:20 AM tomorrow");
   });
 });
+
+describe("autofill with the full store list", () => {
+  it("knows thousands of US stores, folded into the familiar spellings", async () => {
+    const { prepare_stores } = await import("../src/store_suggestions");
+    const { default: list } = await import("../src/data/us_stores.json");
+    const stores = prepare_stores(list as string[][]);
+    expect(stores.length).toBeGreaterThan(3000);
+    const suggest = (typed: string) => suggest_stops(typed, [], 6, stores).map((s) => s.label);
+
+    expect(suggest("tar")[0]).toBe("Target");
+    expect(suggest("tj")[0]).toBe("T.J. Maxx");
+    expect(suggest("home depot")).toEqual(["Home Depot"]);
+    expect(suggest("kohls")[0]).toBe("Kohl's");
+    // Lesser-known chains that aren't in the popular list.
+    expect(suggest("naf naf")).toContain("Naf Naf Grill");
+    expect(suggest("visionworks")).toContain("Visionworks");
+    expect(suggest("monarch dent")).toContain("Monarch Dental");
+    // Never the same store twice.
+    const results = suggest("star");
+    expect(new Set(results).size).toBe(results.length);
+  });
+
+  it("answers a keystroke quickly", async () => {
+    const { prepare_stores } = await import("../src/store_suggestions");
+    const { default: list } = await import("../src/data/us_stores.json");
+    const stores = prepare_stores(list as string[][]);
+    const started = performance.now();
+    for (const typed of ["t", "ta", "tar", "targ", "s", "st", "sta", "w", "wa", "wal"]) {
+      suggest_stops(typed, [], 6, stores);
+    }
+    expect((performance.now() - started) / 10).toBeLessThan(25);
+  });
+});

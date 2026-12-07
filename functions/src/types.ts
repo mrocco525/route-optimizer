@@ -1,7 +1,6 @@
 // Shared types. No runtime code.
 
 import type { ProviderName } from "./config";
-import type { FuelPrice } from "./fuel_prices";
 import type { StopHours } from "./opening_hours_check";
 
 export interface LatLng {
@@ -79,8 +78,6 @@ export interface StopInOrder {
   category_label: string | null;
   /** Open, closing soon or closed at the estimated arrival; null when hours are unknown. */
   hours: StopHours | null;
-  /** Gas prices for gas-station stops, or null. */
-  fuel_prices: FuelPrice[] | null;
 }
 
 /** One way of running the trip: the fastest, or one with another branch swapped in. */

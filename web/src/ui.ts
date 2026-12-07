@@ -339,21 +339,6 @@ function loose_key(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-/** "$2.899" when the price has tenths of a cent, else "$2.90". */
-function format_price(price: number): string {
-  const tenths_of_cents = Math.round(price * 1000);
-  return `$${tenths_of_cents % 10 === 0 ? price.toFixed(2) : price.toFixed(3)}`;
-}
-
-function fuel_line(stop: StopInOrder): HTMLElement | null {
-  if (!stop.fuel_prices || stop.fuel_prices.length === 0) {
-    return null;
-  }
-  const line = create_element("span", "result_stop_fuel");
-  line.textContent = stop.fuel_prices.map((fuel) => `${fuel.label} ${format_price(fuel.price)}`).join(", ");
-  return line;
-}
-
 /** The other branch of this stop, offered as a one-tap swap with the time difference. */
 function swap_button(alternative: AlternativeRoute, on_swap: (alternative: AlternativeRoute) => void): HTMLButtonElement {
   const button = create_element("button", "swap_button");
@@ -420,7 +405,7 @@ function save_trip_form(default_name: string, on_save: (name: string) => void, s
 
 /**
  * The trip as one route line: a map, the start, each drive time on the line between places,
- * each stop with its branch, address, arrival time, hours and gas prices, then the end. Each
+ * each stop with its branch, address, arrival time and hours, then the end. Each
  * stop offers its other branch. The line draws in once when it appears.
  */
 export function render_result(card: HTMLElement, result: RouteResult, options: ResultOptions): void {
@@ -490,10 +475,6 @@ export function render_result(card: HTMLElement, result: RouteResult, options: R
       meta.append(create_element("span", `result_stop_hours hours_${stop.hours.status}`, stop.hours.note));
     }
     item.append(meta);
-    const fuel = fuel_line(stop);
-    if (fuel) {
-      item.append(fuel);
-    }
     if (stop.category_label) {
       item.append(create_element("span", "result_stop_query", stop.category_label));
     } else if (!loose_key(stop.name).startsWith(loose_key(stop.query))) {
@@ -537,11 +518,6 @@ export function render_result(card: HTMLElement, result: RouteResult, options: R
   actions.append(secondary, save_trip_form(options.default_trip_name, options.on_save_trip, share_status), share_status);
 
   const attribution = render_attribution(shown);
-  if (view.stops_in_order.some((stop) => stop.fuel_prices && stop.fuel_prices.length > 0)) {
-    const fuel_source = create_element("p", "timing_attribution", "Gas prices by Google");
-    fuel_source.setAttribute("translate", "no");
-    attribution.push(fuel_source);
-  }
 
   card.replaceChildren(
     ...[heading, totals, finish, banner, map, route, actions, ...attribution].filter((node): node is HTMLElement => node !== null),

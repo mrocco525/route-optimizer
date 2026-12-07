@@ -15,9 +15,9 @@ const DARK = process.argv.includes("--dark");
 mkdirSync(OUT, { recursive: true });
 
 const STOPS = [
-  { query: "kohls", name: "Kohl's", address: "3800 Park Mill Run Drive, Hilliard, OH 43026", place_id: null, position: "any", locked: false, location: { lat: 40.03, lng: -83.14 }, category_label: null, hours: { status: "open", note: "Open until 10 PM" }, fuel_prices: null },
-  { query: "Target", name: "Target", address: "6000 Sawmill Road, Dublin, OH 43017", place_id: null, position: "any", locked: false, location: { lat: 40.0995, lng: -83.1156 }, category_label: null, hours: { status: "closes_soon", note: "Closes 9 PM" }, fuel_prices: null },
-  { query: "gas", name: "Speedway", address: "4200 Tuller Road, Dublin, OH 43017", place_id: null, position: "last", locked: true, location: { lat: 40.09, lng: -83.09 }, category_label: "Any gas station", hours: { status: "open", note: "Open 24 hours" }, fuel_prices: [{ label: "Regular", price: 2.899, updated_at: null }, { label: "Premium", price: 3.799, updated_at: null }] },
+  { query: "kohls", name: "Kohl's", address: "3800 Park Mill Run Drive, Hilliard, OH 43026", place_id: null, position: "any", locked: false, location: { lat: 40.03, lng: -83.14 }, category_label: null, hours: { status: "open", note: "Open until 10 PM" } },
+  { query: "Target", name: "Target", address: "6000 Sawmill Road, Dublin, OH 43017", place_id: null, position: "any", locked: false, location: { lat: 40.0995, lng: -83.1156 }, category_label: null, hours: { status: "closes_soon", note: "Closes 9 PM" } },
+  { query: "gas", name: "Speedway", address: "4200 Tuller Road, Dublin, OH 43017", place_id: null, position: "last", locked: true, location: { lat: 40.09, lng: -83.09 }, category_label: "Any gas station", hours: { status: "open", note: "Open 24 hours" } },
 ];
 const LEGS = [
   { from_label: "2060 Crown Plaza Drive", to_label: "Kohl's", minutes: 9, miles: 3.6 },

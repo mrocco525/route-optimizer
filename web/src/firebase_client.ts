@@ -82,12 +82,6 @@ export interface LatLng {
   lng: number;
 }
 
-export interface FuelPrice {
-  label: string;
-  price: number;
-  updated_at: string | null;
-}
-
 export interface StopHours {
   status: "open" | "closes_soon" | "closed";
   note: string;
@@ -105,7 +99,6 @@ export interface StopInOrder {
   /** "Any gas station" for a kind-of-place stop. */
   category_label: string | null;
   hours: StopHours | null;
-  fuel_prices: FuelPrice[] | null;
 }
 
 /** One way of running the trip: the fastest, or one with another branch swapped in. */

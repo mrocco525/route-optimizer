@@ -8,7 +8,7 @@ Store search, geocoding and branch and order choice come from the provider named
 
 ## Features
 
-- **Autofill:** typing in a stop suggests chains as you go ("tar" shows Target, "tj" T.J. Maxx, "kohls" Kohl's) plus "Any ..." kinds of place, with your recent stops first. It runs on the phone from `web/src/store_suggestions.ts`, so typing never calls a map service. Add a chain to `CHAIN_SUGGESTIONS` there.
+- **Autofill:** typing in a stop suggests stores as you go ("tar" shows Target, "tj" T.J. Maxx, "kohls" Kohl's) plus "Any ..." kinds of place, with your recent stops first. The list is every US chain and brand in OpenStreetMap's Name Suggestion Index, about 3,300 names in `web/src/data/us_stores.json` (BSD-3-Clause, license in `web/src/data/NAME_SUGGESTION_INDEX_LICENSE.txt`). It loads in the background after the page opens and runs on the phone, so typing never calls a map service. About 120 well-known chains in `POPULAR_CHAINS` (`web/src/store_suggestions.ts`) rank first and keep their familiar spelling. Refresh the list with `npm run stores` in `web` (add a version, like `npm run stores -- 9.0.20261121`, to pin one).
 - **Any-kind stops:** "gas", "coffee", "pharmacy", "grocery", "ATM", "bank", "post office", "car wash", "fast food" or "convenience store" (or "Any gas station" and so on) search that kind of place instead of a name, and the fastest one on the route wins. Categories live in `functions/src/stop_categories.ts`; gas stations are Geoapify `service.vehicle.fuel` (`commercial.gas` returned nothing in testing).
 - **Round trip:** **Back to start** on the End field ends the trip where it began, with no extra lookup.
 - **Leave time and time at each stop:** pick when you leave (now, in 15/30/60 minutes, or a time) and how long each stop takes. The result shows "Leave", "Arrive" at each stop and "Back by" / "Done by".
@@ -16,7 +16,6 @@ Store search, geocoding and branch and order choice come from the provider named
 - **Swap a branch:** each stop offers its other branch with the time difference ("+4 min"). One tap shows the whole trip with that branch, timed on the same scale as the fastest route (shown as "about"), with links, map and share following it; **Back to fastest route** returns.
 - **Saved trips and recent stops:** **Save trip** on the result card names and keeps the stops, locks, keep-order and how the trip ends; saved trips appear as chips above the planner. Recent stops feed the autofill. Both stay in the phone's localStorage.
 - **Route map:** the `route_map` callable draws a small map with the real road route (Geoapify Routing, 1 credit) and a pin per place (Geoapify Static Maps, about 1 credit + tiles / 4 + 1 per pin). It returns a data URL so the key stays on the server, is capped at `MAP_DAILY_CAP = 300` a day app-wide and never counts as a search.
-- **Gas prices:** gas-station stops (and their alternative branch) show Google's prices from Places Text Search `fuelOptions` (Text Search Enterprise + Atmosphere: 1,000 free a month, then $40 per 1,000, read 2026-12-07). `GAS_PRICE_DAILY_CAP = 30` a day keeps it inside the free amount; turn it off with `SHOW_GAS_PRICES = false`. The card then says "Gas prices by Google". GasBuddy isn't used: it has no public API and its terms forbid automated access to its prices.
 
 ## Layout
 
@@ -33,7 +32,6 @@ functions/            Cloud Functions (2nd gen, Node.js 24, TypeScript)
   src/reverse_geocode.ts  GPS fix -> street address (Geoapify reverse geocoding)
   src/stop_categories.ts  "Any gas station" and the other kinds of place (pure)
   src/opening_hours_check.ts  open / closing soon / closed at the arrival time (pure)
-  src/fuel_prices.ts    Google fuelOptions gas prices, with a daily cap
   src/route_map.ts      road route + static map image for the result card
   src/optimizer.ts      tries every allowed order x branch combo (pure)
   src/matrix_plan.ts    which drive-time pairs to ask for, grouped into the cheapest requests (pure)
@@ -51,7 +49,8 @@ web/                  Vite + TypeScript, no UI framework
   index.html, src/main.ts, src/firebase_client.ts, src/ui.ts, src/styles.css
   src/location.ts       precise GPS fix and the accuracy message   (no DOM)
   src/stop_positions.ts Any / First / Last picks                   (pure)
-  src/store_suggestions.ts, autocomplete.ts   autofill list and the combobox
+  src/store_suggestions.ts, autocomplete.ts   autofill matching and the combobox
+  src/data/us_stores.json   US store names for the autofill (npm run stores rebuilds it)
   src/saved_trips.ts    recent stops and saved trips               (pure)
   src/trip_times.ts     leave, arrival and finish times             (pure)
   test/*.test.ts        Vitest tests (fake geolocation and timers)
@@ -255,7 +254,7 @@ Each search writes one structured log line ("Search timing") with `geocode_ms`, 
 
 - `usage/{uid}`: `{ month_key: "YYYY-MM" (UTC), search_count, updated_at }`. A new month resets the count.
 - `app_usage/{YYYY-MM-DD}`: `{ search_count }` for the whole app per UTC day.
-- `usage_daily/{YYYY-MM-DD}`: `{ google_timing_calls, reverse_geocode_calls, map_calls, fuel_price_calls }`, per UTC day for the whole app.
+- `usage_daily/{YYYY-MM-DD}`: `{ google_timing_calls, reverse_geocode_calls, map_calls }`, per UTC day for the whole app.
 - `branch_cache/{key}`: found branches, see above.
 - A search is reserved in a transaction before Google is called. If anything fails afterwards, the user's monthly search is refunded; the daily app count is not, because Google was still called.
 - Firestore rules let a signed-in user read only `usage/{uid}` and `users/{uid}`. Clients can't write anywhere or read `app_usage`, `usage_daily` or `branch_cache`; only the functions use them, through the Admin SDK.

@@ -137,7 +137,7 @@ export const GEOAPIFY_REVERSE_GEOCODE_URL = "https://api.geoapify.com/v1/geocode
  */
 export const REVERSE_GEOCODE_DAILY_CAP = 500;
 
-// ---- Route map, gas prices, arrival times ----
+// ---- Route map and arrival times ----
 
 export const GEOAPIFY_ROUTING_URL = "https://api.geoapify.com/v1/routing";
 export const GEOAPIFY_STATIC_MAP_URL = "https://maps.geoapify.com/v1/staticmap";
@@ -148,16 +148,6 @@ export const MAP_IMAGE_HEIGHT = 300;
 export const MAX_MAP_LINE_POINTS = 150;
 /** Route maps per UTC day for the whole app (about 11 Geoapify credits each). */
 export const MAP_DAILY_CAP = 300;
-
-/** Show Google's gas prices on gas-station stops. */
-export const SHOW_GAS_PRICES = true;
-/**
- * Google fuel price lookups per UTC day for the whole app. Each one is a Text Search
- * Enterprise + Atmosphere request: 30 a day is at most about 930 a month, inside the 1,000 free.
- */
-export const GAS_PRICE_DAILY_CAP = 30;
-/** A slow price lookup is dropped so it never holds up the search. */
-export const GAS_PRICE_TIMEOUT_MS = 4000;
 
 /** Minutes spent at each stop when the app doesn't say, for arrival times and opening hours. */
 export const DEFAULT_DWELL_MINUTES = 15;
