@@ -29,3 +29,6 @@ emulator-data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Playwright screenshots
+test-results/

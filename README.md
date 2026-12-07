@@ -91,6 +91,35 @@ cd ../web && npm test && npm run build
 
 All network calls are mocked. `web` `npm run build` type-checks `src` and `test`.
 
+### Emulator tests (no real map calls)
+
+These need Java 21+ (see the note under "Run locally"). Each command starts the Firestore emulator, runs the tests and stops it:
+
+```sh
+cd functions
+npm run test:rules:emulator        # firestore.rules: own usage/users docs only, no client writes, no app_usage
+npm run test:integration:emulator  # find_best_route, get_usage, reverse_geocode_location with Geoapify mocked
+```
+
+The integration tests call the real handlers (`find_best_route.run(...)`) against the Firestore emulator and prove: no auth or an anonymous token is refused; a free user gets 20 searches counting down to 0, then `resource-exhausted` with next month's reset date; premium is never limited (`searches_left` null); a new month resets the count; a provider failure refunds the monthly count but not the daily app count; the 150-a-day app cap refuses before any map call.
+
+### Live checks against the emulators (real map calls)
+
+Start the emulators from the project root, then run the checks from `web` in a second terminal:
+
+```sh
+firebase emulators:start --only auth,functions,firestore
+cd web
+npm run smoke            # 3 real searches: the README example, reversed with keep order, and Kroger alone
+VITE_USE_EMULATORS=true npm run dev   # third terminal, for the two checks below
+npm run check:frontend   # Chromium at 390x844 and 320x640: sign-in gate, example search, error messages (3 real searches)
+npm run check:frontend -- --errors-only   # error messages only (1 real search)
+```
+
+`npm run smoke` signs in to the Auth emulator with a fake Google token (only the emulator accepts it). The functions emulator reads the keys from `functions/.secret.local`; the scripts never see them. `check:frontend` signs in through the Auth emulator's fake Google screen, checks for sideways overflow and 44 px tap targets, and saves screenshots to `test-results/` (gitignored). Playwright's Chromium is installed once with `npx playwright install chromium` in `web`.
+
+Home-screen app check (no searches): `npm run build && npm run preview` in `web`, then `npm run check:pwa`. It checks the manifest icons, the 180x180 apple-touch-icon, that the service worker registers only in the production build, and that it never caches Cloud Functions, Google or emulator requests.
+
 ## Compare providers (`npm run compare`)
 
 ```sh
@@ -120,7 +149,7 @@ This reads `GOOGLE_MAPS_API_KEY` and `GEOAPIFY_API_KEY` from `functions/.secret.
    ```
    Open http://localhost:5173. Sign-in uses the Auth emulator's fake Google account screen. Emulator connections only happen in dev mode (`npm run dev`), never in a production build.
 
-If `firebase emulators:start` says Java is too old, point `JAVA_HOME` at a Java 21+ JDK (for example `C:\Program Files\Eclipse Adoptium\jdk-21...`) and put its `bin` folder first on `PATH`.
+If `firebase emulators:start` says Java is too old, point `JAVA_HOME` at a Java 21+ JDK (for example `C:\Program Files\Eclipse Adoptium\jdk-21...`) and put its `bin` folder first on `PATH`. On this machine the default `java` is 1.8 and `JAVA_HOME` points at a JDK folder that no longer exists; the installed one is `C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot`.
 
 ## Deploy
 

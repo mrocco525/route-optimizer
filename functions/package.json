@@ -15,14 +15,20 @@
     "compare": "tsc -p tsconfig.scripts.json && node lib/compare/scripts/compare_providers.js",
     "serve": "npm run build && firebase emulators:start",
     "deploy": "firebase deploy --only functions",
-    "logs": "firebase functions:log"
+    "logs": "firebase functions:log",
+    "test:rules": "vitest run --config vitest.emulator.config.mts test_emulator/firestore_rules.test.ts",
+    "test:rules:emulator": "firebase emulators:exec --only firestore \"npm run test:rules\"",
+    "test:integration": "vitest run --config vitest.emulator.config.mts test_emulator/usage_limits.integration.test.ts",
+    "test:integration:emulator": "firebase emulators:exec --only firestore \"npm run test:integration\""
   },
   "dependencies": {
     "firebase-admin": "^14.5.1",
     "firebase-functions": "^7.4.0"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@types/node": "^24.19.4",
+    "firebase": "^13.4.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

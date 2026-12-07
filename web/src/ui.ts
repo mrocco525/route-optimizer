@@ -385,11 +385,20 @@ export interface FriendlyError {
   show_sign_in: boolean;
 }
 
+/**
+ * The Firebase SDK adds the HTTP status to callable error messages ("... try again. [404]",
+ * "internal [0]"). The user should never see it.
+ */
+export function strip_status_suffix(message: string): string {
+  return message.replace(/\s*\[\d{1,3}\]\s*$/, "").trim();
+}
+
 /** Maps Firebase callable and auth errors to a message for the user. */
 export function friendly_error(error: unknown): FriendlyError {
   const { code = "", message = "", details } = (error ?? {}) as CallableErrorLike;
   const short_code = code.replace(/^(functions|auth)\//, "");
-  const server_message = message && message !== short_code && message !== "internal" ? message : "";
+  const clean_message = strip_status_suffix(message);
+  const server_message = clean_message && clean_message !== short_code && clean_message !== "internal" ? clean_message : "";
 
   switch (short_code) {
     case "resource-exhausted": {
