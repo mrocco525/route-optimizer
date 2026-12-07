@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  accuracy_message,
   best_fix,
   get_precise_fix,
   LocationFailure,
   POSITION_OPTIONS,
-  ROUGH_LOCATION_WARNING,
   WATCH_DURATION_MS,
   type GeolocationLike,
 } from "../src/location";
@@ -48,20 +46,6 @@ describe("best_fix", () => {
     ];
     expect(best_fix(fixes)).toEqual({ lat: 2, lng: 2, accuracy: 35 });
     expect(best_fix([])).toBeNull();
-  });
-});
-
-describe("accuracy_message", () => {
-  it("shows the accuracy without a warning up to 500 m", () => {
-    expect(accuracy_message(12.4)).toEqual({ text: "Accurate to about 12 m", warning: null });
-    expect(accuracy_message(500)).toEqual({ text: "Accurate to about 500 m", warning: null });
-  });
-
-  it("adds the rough-location message above 500 m", () => {
-    expect(accuracy_message(1834)).toEqual({ text: "Accurate to about 1,830 m", warning: ROUGH_LOCATION_WARNING });
-    expect(ROUGH_LOCATION_WARNING).toBe(
-      "Your location looks rough. Type your address or turn on Precise Location for this browser.",
-    );
   });
 });
 

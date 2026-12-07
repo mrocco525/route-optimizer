@@ -56,14 +56,27 @@ export function attach_autocomplete(input: HTMLInputElement, options: Autocomple
     }
   };
 
-  const pick = (index: number) => {
-    const chosen = items[index];
-    if (!chosen) {
+  // iOS Safari takes focus off the field as the finger lifts, before the tap's click arrives,
+  // so closing on blur straight away swallowed taps. The list now closes a moment after blur,
+  // and a tap picks on finger-up as well as on click.
+  let close_timer: number | undefined;
+
+  const choose = (label: string) => {
+    window.clearTimeout(close_timer);
+    // finger-up and click both fire for one tap; the second does nothing.
+    if (list.hidden && input.value === label) {
       return;
     }
-    input.value = chosen.label;
+    input.value = label;
     close();
-    options.on_pick(chosen.label);
+    options.on_pick(label);
+  };
+
+  const pick = (index: number) => {
+    const chosen = items[index];
+    if (chosen) {
+      choose(chosen.label);
+    }
   };
 
   const open = () => {
@@ -89,9 +102,21 @@ export function attach_autocomplete(input: HTMLInputElement, options: Autocomple
           hint.textContent = KIND_HINTS[item.kind];
           option.append(hint);
         }
-        // Keep focus in the field so the list doesn't close before the tap lands.
-        option.addEventListener("pointerdown", (event) => event.preventDefault());
-        option.addEventListener("click", () => pick(index));
+        // Keep focus in the field where the browser allows it, and remember where the finger
+        // went down so a scroll of the list isn't taken for a tap.
+        let down: { x: number; y: number } | null = null;
+        option.addEventListener("pointerdown", (event) => {
+          event.preventDefault();
+          down = { x: event.clientX, y: event.clientY };
+        });
+        option.addEventListener("pointerup", (event) => {
+          const moved = down ? Math.hypot(event.clientX - down.x, event.clientY - down.y) : Infinity;
+          down = null;
+          if (moved < 10) {
+            choose(item.label);
+          }
+        });
+        option.addEventListener("click", () => choose(item.label));
         return option;
       }),
     );
@@ -101,8 +126,14 @@ export function attach_autocomplete(input: HTMLInputElement, options: Autocomple
   };
 
   input.addEventListener("input", open);
-  input.addEventListener("focus", open);
-  input.addEventListener("blur", close);
+  input.addEventListener("focus", () => {
+    window.clearTimeout(close_timer);
+    open();
+  });
+  input.addEventListener("blur", () => {
+    window.clearTimeout(close_timer);
+    close_timer = window.setTimeout(close, 250);
+  });
   input.addEventListener("keydown", (event) => {
     if (list.hidden) {
       if (event.key === "ArrowDown") {

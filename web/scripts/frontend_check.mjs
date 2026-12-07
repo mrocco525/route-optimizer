@@ -10,7 +10,7 @@
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import { chromium, devices } from "playwright";
 import { initializeApp } from "firebase/app";
 import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithCredential } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
@@ -218,6 +218,36 @@ try {
   } catch (error) {
     record("invalid-argument for 4 stops", error.code === "functions/invalid-argument", `${error.code}: ${error.message}`);
   }
+
+  // ---- iPhone: tapping a suggestion, and Use my location (no searches) ----
+  const iphone = await browser.newContext({
+    ...devices["iPhone 13"],
+    geolocation: { latitude: 40.0952, longitude: -83.0612, accuracy: 18 },
+    permissions: ["geolocation"],
+  });
+  // Like iOS Safari: the field loses focus as the finger lifts, before the tap's click arrives.
+  // Tapping a suggestion used to do nothing on iPhone because of this.
+  await iphone.addInitScript(() => {
+    document.addEventListener("touchend", () => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null), true);
+  });
+  const phone_page = await iphone.newPage();
+  await phone_page.goto(APP_URL);
+  await phone_page.waitForSelector("#stop_input_0");
+  await phone_page.tap("#stop_input_0");
+  await phone_page.keyboard.type("tar");
+  await phone_page.waitForSelector("#stop_input_0_suggestions:not([hidden])");
+  await phone_page.tap("#stop_input_0_suggestions .suggestion >> nth=0");
+  await phone_page.waitForTimeout(400);
+  const tapped = await phone_page.inputValue("#stop_input_0");
+  record("iPhone: tapping a suggestion fills the stop", tapped === "Target", tapped);
+
+  await phone_page.tap("#use_location_button");
+  await phone_page.waitForSelector("#location_status:not([hidden])");
+  await phone_page.waitForFunction(() => !document.querySelector("#location_text")?.textContent?.includes("Finding"));
+  const location_line = (await phone_page.textContent("#location_text"))?.trim() ?? "";
+  record("Use my location shows no accuracy message", location_line.length > 0 && !/accura|rough|\bm\b/i.test(location_line), location_line);
+  await phone_page.screenshot({ path: join(SHOTS, "iphone_location.png") });
+  await iphone.close();
 
   // ---- 320 x 640: smallest phone ----
   if (ERRORS_ONLY) {

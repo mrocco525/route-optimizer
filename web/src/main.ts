@@ -32,7 +32,7 @@ import {
   show_route_map,
   show_search_status,
 } from "./ui";
-import { accuracy_message, get_precise_fix, LocationFailure, type Fix } from "./location";
+import { get_precise_fix, LocationFailure, type Fix } from "./location";
 import { clean_stop_positions, set_stop_position, type StopPosition } from "./stop_positions";
 import {
   add_recent_stops,
@@ -84,7 +84,6 @@ const use_location_button = get_element<HTMLButtonElement>("use_location_button"
 const location_status = get_element<HTMLDivElement>("location_status");
 const location_text = get_element<HTMLSpanElement>("location_text");
 const clear_location_button = get_element<HTMLButtonElement>("clear_location_button");
-const location_warning = get_element<HTMLParagraphElement>("location_warning");
 const stops_list = get_element<HTMLOListElement>("stops_list");
 const add_stop_button = get_element<HTMLButtonElement>("add_stop_button");
 const keep_order_toggle = get_element<HTMLInputElement>("keep_order_toggle");
@@ -264,15 +263,11 @@ function refresh_keep_order_hint(): void {
 
 function refresh_location(): void {
   if (start_coords) {
-    const message = accuracy_message(start_coords.accuracy);
-    location_text.textContent = address_note ? `${message.text} · ${address_note}` : message.text;
+    location_text.textContent = address_note ?? "Using your current location";
     location_status.hidden = false;
-    location_warning.textContent = message.warning ?? "";
-    location_warning.hidden = message.warning === null;
     use_location_button.setAttribute("aria-pressed", "true");
   } else {
     location_status.hidden = true;
-    location_warning.hidden = true;
     use_location_button.setAttribute("aria-pressed", "false");
   }
 }
@@ -698,7 +693,6 @@ async function use_my_location(): Promise<void> {
   address_lookup_id += 1;
   location_text.textContent = "Finding your location…";
   location_status.hidden = false;
-  location_warning.hidden = true;
   try {
     const fix = await get_precise_fix("geolocation" in navigator ? navigator.geolocation : undefined);
     start_coords = fix;

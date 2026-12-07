@@ -348,15 +348,6 @@ select {
   font-weight: 600;
 }
 
-.location_warning {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--error_bg);
-  color: var(--error_text);
-  font-size: 0.85rem;
-}
-
 /* ---- Stops on the line ---- */
 
 .stops_list {

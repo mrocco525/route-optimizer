@@ -238,7 +238,7 @@ Entries past `expires_at` are ignored. Bump `BRANCH_CACHE_KEY_VERSION` in `branc
 
 The fix is then turned into a street address by the `reverse_geocode_location` callable (Geoapify `/v1/geocode/reverse`, server-side so the key never reaches the browser) and put in the start field, where you can check and edit it. Editing the field switches the start to the typed address. The lookup needs sign-in, doesn't count as a search, costs 1 Geoapify credit and is capped app-wide at `REVERSE_GEOCODE_DAILY_CAP = 500` a day (`usage_daily/{YYYY-MM-DD}.reverse_geocode_calls`); past the cap or when signed out the field stays empty and the GPS position is still used.
 
-Under the field: "Accurate to about X m". Above 500 m it also says "Your location looks rough. Type your address or turn on Precise Location for this browser." (on iPhone: Settings > Privacy & Security > Location Services > Safari Websites > Precise Location). If permission is denied, the app says so and leaves the field for typing.
+Under the field it says "Using your current location" with a **Clear** button. If permission is denied, the app says so and leaves the field for typing. For a sharp position on iPhone, turn on Settings > Privacy & Security > Location Services > Safari Websites > Precise Location.
 
 ## Stop positions
 

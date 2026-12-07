@@ -7,11 +7,6 @@
 export const GEOLOCATION_TIMEOUT_MS = 10_000;
 export const GOOD_ENOUGH_ACCURACY_M = 100;
 export const WATCH_DURATION_MS = 8_000;
-/** Fixes worse than this get the "looks rough" warning. */
-export const ROUGH_ACCURACY_M = 500;
-
-export const ROUGH_LOCATION_WARNING =
-  "Your location looks rough. Type your address or turn on Precise Location for this browser.";
 
 export const POSITION_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
@@ -68,15 +63,6 @@ export function best_fix(fixes: readonly Fix[]): Fix | null {
     }
   }
   return best;
-}
-
-/** "Accurate to about 12 m", plus the rough-location warning above ROUGH_ACCURACY_M. */
-export function accuracy_message(accuracy_m: number): { text: string; warning: string | null } {
-  const rounded = accuracy_m < 100 ? Math.max(1, Math.round(accuracy_m)) : Math.round(accuracy_m / 10) * 10;
-  return {
-    text: `Accurate to about ${rounded.toLocaleString("en-US")} m`,
-    warning: accuracy_m > ROUGH_ACCURACY_M ? ROUGH_LOCATION_WARNING : null,
-  };
 }
 
 function failure_kind(error: GeolocationPositionError): LocationFailureKind {
