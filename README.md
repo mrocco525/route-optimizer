@@ -159,6 +159,19 @@ firebase deploy
 
 This builds `web` and `functions` (predeploy hooks), then deploys Hosting, both functions (us-central1) and the Firestore rules and indexes. The app is served at https://route-optimizer-32d15.web.app.
 
+## Deployed
+
+Live at **https://route-optimizer-32d15.web.app**, last deployed 2026-12-06 from `main` (commit `8bc9464`): Hosting, the Firestore rules and indexes, and the three functions `find_best_route`, `get_usage` and `reverse_geocode_location` (us-central1, Node.js 24). Checked after the deploy: the page, `manifest.webmanifest`, `sw.js` and `/__/auth/handler` return 200; the functions answer `UNAUTHENTICATED` without sign-in; `web/dist` holds only the Firebase web apiKey, never the Google or Geoapify server key.
+
+Redeploy:
+
+```sh
+firebase deploy                                          # everything (builds web and functions first)
+firebase deploy --only functions                         # functions only, e.g. after changing a secret or functions/.env
+firebase deploy --only hosting                           # web app only
+firebase deploy --only firestore:rules,firestore:indexes # rules and indexes only
+```
+
 ## Add to the iPhone home screen
 
 Open https://route-optimizer-32d15.web.app in **Safari** > tap **Share** > **Add to Home Screen**. It opens full screen as "Routes". Sign-in in the home-screen app uses a redirect.
