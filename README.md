@@ -242,7 +242,7 @@ Under the field it says "Using your current location" with a **Clear** button. I
 
 ## Stop positions
 
-Each stop (when there are 2 or more) has a picker: **Any** (default), **First** or **Last**. Only one stop can be First and one Last; picking First on another stop moves the lock. **Keep my order** still locks everything and disables the pickers. The optimizer only tries orders that respect the locks, and `matrix_plan.ts` skips drive-time pairs no allowed order needs (for 3 stops x 2 branches: 36 pairs unlocked, 22 with a First lock, 12 with First and Last). The result card shows 🔒 on locked stops, and the Google Maps, Apple Maps and shared links follow the locked order. The picks are kept with the stops in the sign-in snapshot (sessionStorage); stops aren't saved anywhere else.
+Each stop (when there are 2 or more) has a picker: **Any** (default), **First** or **Last**. Only one stop can be First and one Last; picking First on another stop moves the lock. **Keep my order** still locks everything: the pickers give way to a drag handle on each stop. Press and drag a stop to reorder (the others slide aside), or focus the handle and use the arrow keys. The optimizer only tries orders that respect the locks, and `matrix_plan.ts` skips drive-time pairs no allowed order needs (for 3 stops x 2 branches: 36 pairs unlocked, 22 with a First lock, 12 with First and Last). The result card shows 🔒 on locked stops, and the Google Maps, Apple Maps and shared links follow the locked order. The picks are kept with the stops in the sign-in snapshot (sessionStorage); stops aren't saved anywhere else.
 
 ## While a search runs
 

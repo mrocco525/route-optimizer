@@ -36,3 +36,14 @@ export function clean_stop_positions(value: unknown, count: number): StopPositio
   });
   return positions;
 }
+
+/** The list with the item at `from` moved to `to`, everything else keeping its order. */
+export function move_item<T>(items: readonly T[], from: number, to: number): T[] {
+  const result = [...items];
+  if (from < 0 || from >= result.length || to < 0 || to >= result.length || from === to) {
+    return result;
+  }
+  const [moved] = result.splice(from, 1);
+  result.splice(to, 0, moved);
+  return result;
+}

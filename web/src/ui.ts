@@ -75,8 +75,84 @@ function format_miles(miles: number): string {
 export interface StopHandlers {
   on_input: (index: number, value: string) => void;
   on_remove: (index: number) => void;
-  on_move: (index: number, direction: -1 | 1) => void;
+  /** Moves the stop at `from` to `to`. `from_keyboard` keeps focus on its handle afterwards. */
+  on_move: (from: number, to: number, from_keyboard: boolean) => void;
   on_position: (index: number, position: StopPosition) => void;
+}
+
+const GRIP_SVG =
+  '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/>' +
+  '<circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
+
+/**
+ * The drag handle for one stop. Press and drag to move the stop: it follows the finger and the
+ * others slide aside; letting go moves it. Arrow keys move it one place on a keyboard.
+ */
+function reorder_handle(index: number, count: number, item: HTMLLIElement, list: HTMLOListElement, handlers: StopHandlers): HTMLButtonElement {
+  const handle = create_element("button", "icon_button drag_handle");
+  handle.type = "button";
+  handle.id = `stop_handle_${index}`;
+  handle.innerHTML = GRIP_SVG;
+  handle.setAttribute("aria-label", `Reorder stop ${index + 1}: drag, or use the arrow keys`);
+  handle.title = "Drag to reorder";
+
+  handle.addEventListener("keydown", (event) => {
+    const to = event.key === "ArrowUp" ? index - 1 : event.key === "ArrowDown" ? index + 1 : null;
+    if (to !== null) {
+      event.preventDefault();
+      if (to >= 0 && to < count) {
+        handlers.on_move(index, to, true);
+      }
+    }
+  });
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button > 0) {
+      return;
+    }
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    const rows = [...list.children] as HTMLElement[];
+    const rects = rows.map((row) => row.getBoundingClientRect());
+    const gap = rects.length > 1 ? rects[1].top - rects[0].bottom : 0;
+    const step = rects[index].height + gap;
+    const start_y = event.clientY;
+    let target = index;
+    list.classList.add("reordering");
+    item.classList.add("dragging");
+
+    const on_pointer_move = (move: PointerEvent) => {
+      const dy = move.clientY - start_y;
+      item.style.transform = `translateY(${dy}px)`;
+      const center = rects[index].top + rects[index].height / 2 + dy;
+      target = rects.filter((rect, row) => row !== index && rect.top + rect.height / 2 < center).length;
+      rows.forEach((row, row_index) => {
+        if (row_index === index) {
+          return;
+        }
+        const shift = index < target && row_index > index && row_index <= target ? -step : target < index && row_index >= target && row_index < index ? step : 0;
+        row.style.transform = shift ? `translateY(${shift}px)` : "";
+      });
+    };
+    const finish = (commit: boolean) => {
+      handle.removeEventListener("pointermove", on_pointer_move);
+      handle.removeEventListener("pointerup", on_up);
+      handle.removeEventListener("pointercancel", on_cancel);
+      rows.forEach((row) => (row.style.transform = ""));
+      list.classList.remove("reordering");
+      item.classList.remove("dragging");
+      if (commit && target !== index) {
+        handlers.on_move(index, target, false);
+      }
+    };
+    const on_up = () => finish(true);
+    const on_cancel = () => finish(false);
+    handle.addEventListener("pointermove", on_pointer_move);
+    handle.addEventListener("pointerup", on_up);
+    handle.addEventListener("pointercancel", on_cancel);
+  });
+  return handle;
 }
 
 export interface StopListOptions {
@@ -152,10 +228,7 @@ export function render_stops(
 
       const controls = create_element("div", "stop_controls");
       if (several && options.keep_order) {
-        controls.append(
-          icon_button(`Move stop ${index + 1} up`, "↑", index === 0, () => handlers.on_move(index, -1)),
-          icon_button(`Move stop ${index + 1} down`, "↓", index === stops.length - 1, () => handlers.on_move(index, 1)),
-        );
+        controls.append(reorder_handle(index, stops.length, item, list, handlers));
       }
       if (several && !options.keep_order) {
         controls.append(position_picker(index, options, handlers));

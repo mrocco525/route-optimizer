@@ -21,6 +21,8 @@ const FIRESTORE = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/(de
 const SHOTS = join(import.meta.dirname, "..", "..", "test-results");
 const MIN_TAP_PX = 44;
 const ERRORS_ONLY = process.argv.includes("--errors-only");
+// Fresh test accounts each run: the checks use up one account's monthly searches on purpose.
+const RUN_ID = Date.now();
 mkdirSync(SHOTS, { recursive: true });
 
 const results = [];
@@ -166,7 +168,7 @@ try {
     await page.waitForSelector("#uid_text:not([hidden])");
   } else {
     await fill_example(page, ["Target", "Whole Foods"]);
-    await sign_in_through_popup(page, "frontend.check@example.com");
+    await sign_in_through_popup(page, `frontend.check.${RUN_ID}@example.com`);
     record("Find while signed out starts sign-in", true);
     await result_checks(page, "390x844");
     await layout_checks(page, "390x844 result");
@@ -247,6 +249,38 @@ try {
   const location_line = (await phone_page.textContent("#location_text"))?.trim() ?? "";
   record("Use my location shows no accuracy message", location_line.length > 0 && !/accura|rough|\bm\b/i.test(location_line), location_line);
   await phone_page.screenshot({ path: join(SHOTS, "iphone_location.png") });
+
+  // Reorder with Keep my order on: drag stop 3 to the top with a real touch, then use the keyboard.
+  await phone_page.fill("#stop_input_0", "Kohl's");
+  await phone_page.press("#stop_input_0", "Escape");
+  for (const [index, name] of [[1, "Target"], [2, "Chick-fil-A"]]) {
+    await phone_page.tap("#add_stop_button");
+    await phone_page.fill(`#stop_input_${index}`, name);
+    await phone_page.press(`#stop_input_${index}`, "Escape");
+  }
+  await phone_page.tap(".toggle_row");
+  await phone_page.waitForSelector("#stop_handle_2");
+  const stop_values = () => phone_page.$$eval(".stop_input", (inputs) => inputs.map((input) => input.value));
+  const from = await phone_page.locator("#stop_handle_2").boundingBox();
+  const to = await phone_page.locator("#stop_handle_0").boundingBox();
+  const cdp = await iphone.newCDPSession(phone_page);
+  const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  const x = from.x + from.width / 2;
+  await touch("touchStart", x, from.y + from.height / 2);
+  for (let step = 1; step <= 10; step += 1) {
+    await touch("touchMove", x, from.y + from.height / 2 + ((to.y - from.y - 10) * step) / 10);
+  }
+  await phone_page.screenshot({ path: join(SHOTS, "iphone_dragging.png") });
+  await touch("touchEnd", x, to.y);
+  await phone_page.waitForTimeout(300);
+  const dragged = (await stop_values()).join(", ");
+  record("iPhone: dragging stop 3 to the top reorders the stops", dragged === "Chick-fil-A, Kohl's, Target", dragged);
+  await phone_page.locator("#stop_handle_2").focus();
+  await phone_page.keyboard.press("ArrowUp");
+  const keyed = (await stop_values()).join(", ");
+  const focused = await phone_page.evaluate(() => document.activeElement?.id);
+  record("arrow keys on the handle move a stop and keep focus", keyed === "Chick-fil-A, Target, Kohl's" && focused === "stop_handle_1", `${keyed} (focus ${focused})`);
+  await phone_page.screenshot({ path: join(SHOTS, "iphone_reordered.png") });
   await iphone.close();
 
   // ---- 320 x 640: smallest phone ----
@@ -260,7 +294,7 @@ try {
   await layout_checks(small_page, "320x640 form");
   await fill_example(small_page, ["Target", "Whole Foods"]);
   await small_page.screenshot({ path: join(SHOTS, "320_form.png"), fullPage: true });
-  await sign_in_through_popup(small_page, "small.screen@example.com");
+  await sign_in_through_popup(small_page, `small.screen.${RUN_ID}@example.com`);
   await result_checks(small_page, "320x640");
   await layout_checks(small_page, "320x640 result");
   await small_page.screenshot({ path: join(SHOTS, "320_result.png"), fullPage: true });

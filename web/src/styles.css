@@ -1262,3 +1262,39 @@ select {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---- Reordering stops (Keep my order on) ---- */
+
+.drag_handle {
+  color: var(--muted);
+  cursor: grab;
+  /* The finger drags the stop, not the page. */
+  touch-action: none;
+}
+
+.drag_handle svg {
+  fill: currentColor;
+}
+
+.stops_list.reordering .stop_row {
+  transition: transform 0.15s ease;
+}
+
+.stops_list.reordering .stop_row.dragging {
+  z-index: 10;
+  transition: none;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.stops_list.reordering .stop_row.dragging .drag_handle {
+  cursor: grabbing;
+  color: var(--route);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stops_list.reordering .stop_row {
+    transition: none;
+  }
+}

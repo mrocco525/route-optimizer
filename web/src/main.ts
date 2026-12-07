@@ -33,7 +33,7 @@ import {
   show_search_status,
 } from "./ui";
 import { get_precise_fix, LocationFailure, type Fix } from "./location";
-import { clean_stop_positions, set_stop_position, type StopPosition } from "./stop_positions";
+import { clean_stop_positions, move_item, set_stop_position, type StopPosition } from "./stop_positions";
 import {
   add_recent_stops,
   clean_recent_stops,
@@ -181,11 +181,13 @@ function refresh_stops(focus_index?: number): void {
       stop_positions.splice(index, 1);
       refresh_stops(Math.min(index, stops.length - 1));
     },
-    on_move: (index, direction) => {
-      const target = index + direction;
-      [stops[index], stops[target]] = [stops[target], stops[index]];
-      [stop_positions[index], stop_positions[target]] = [stop_positions[target], stop_positions[index]];
-      refresh_stops(target);
+    on_move: (from, to, from_keyboard) => {
+      stops = move_item(stops, from, to);
+      stop_positions = move_item(stop_positions, from, to);
+      refresh_stops();
+      if (from_keyboard) {
+        document.getElementById(`stop_handle_${to}`)?.focus();
+      }
     },
     on_position: (index, position) => {
       stop_positions = set_stop_position(stop_positions, index, position);
@@ -257,7 +259,7 @@ function chosen_dwell_minutes(): number {
 
 function refresh_keep_order_hint(): void {
   keep_order_hint.textContent = keep_order_toggle.checked
-    ? "On: we visit stops in the order listed."
+    ? "On: we visit stops in this order. Drag ⠿ to reorder."
     : "Off: we try every order.";
 }
 
