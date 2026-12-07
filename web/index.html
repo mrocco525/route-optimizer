@@ -22,61 +22,93 @@
   </head>
   <body>
     <header class="app_header">
-      <div class="app_header_inner">
-        <h1 class="app_title">Route Optimizer</h1>
-        <div id="account_box" class="account_box" aria-live="polite">
-          <p id="auth_loading" class="account_text">Checking sign-in…</p>
-          <button type="button" id="sign_in_button" class="google_button" hidden>
-            <svg class="google_logo" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
-              <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-              <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
-              <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
-              <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-            </svg>
-            <span>Continue with Google</span>
-          </button>
-          <div id="signed_in_box" class="signed_in_box" hidden>
-            <p id="usage_text" class="usage_text"></p>
-            <p class="account_text">
-              <span id="account_email" class="account_email"></span>
-              <button type="button" id="sign_out_button" class="link_button">Sign out</button>
-            </p>
-          </div>
+      <h1 class="app_title">Route Optimizer</h1>
+      <div id="account_box" class="account_box" aria-live="polite">
+        <p id="auth_loading" class="account_text">Checking sign-in…</p>
+        <button type="button" id="sign_in_button" class="google_button header_sign_in" hidden>
+          <svg class="google_logo" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+            <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+          </svg>
+          <span>Sign in</span>
+        </button>
+        <div id="signed_in_box" class="signed_in_box" hidden>
+          <p id="usage_text" class="usage_pill"></p>
         </div>
       </div>
     </header>
 
     <main class="app_main">
-      <form id="route_form" class="route_form" novalidate>
-        <section class="card" aria-labelledby="start_heading">
-          <h2 id="start_heading" class="card_title">Start</h2>
-          <button type="button" id="use_location_button" class="secondary_button" aria-pressed="false">
-            <span aria-hidden="true">◎</span> Use my location
-          </button>
-          <label for="start_input" class="field_label">Start address</label>
-          <input
-            id="start_input"
-            name="start"
-            class="text_input"
-            type="text"
-            inputmode="text"
-            autocomplete="street-address"
-            maxlength="200"
-            placeholder="2060 Crown Plaza Dr, Columbus, OH"
-            aria-describedby="location_text location_warning"
-          />
-          <div id="location_status" class="location_status" aria-live="polite" hidden>
-            <span id="location_text"></span>
-            <button type="button" id="clear_location_button" class="link_button">Clear</button>
-          </div>
-          <p id="location_warning" class="location_warning" hidden></p>
-        </section>
+      <form id="route_form" class="planner" novalidate>
+        <section class="route_card" aria-label="Your route">
+          <div class="route_spine">
+            <div class="spine_block spine_start">
+              <span class="spine_node node_start" aria-hidden="true"></span>
+              <label for="start_input" class="field_label">Start</label>
+              <div class="field_row">
+                <input
+                  id="start_input"
+                  name="start"
+                  class="text_input"
+                  type="text"
+                  inputmode="text"
+                  autocomplete="street-address"
+                  maxlength="200"
+                  placeholder="Address"
+                  aria-describedby="location_text location_warning"
+                />
+                <button type="button" id="use_location_button" class="icon_button locate_button" aria-pressed="false" aria-label="Use my location" title="Use my location">
+                  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+                    <circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2" />
+                    <circle cx="12" cy="12" r="1.6" fill="currentColor" />
+                    <path d="M12 2.5v3.5M12 18v3.5M2.5 12H6M18 12h3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                  </svg>
+                </button>
+              </div>
+              <div id="location_status" class="location_status" aria-live="polite" hidden>
+                <span id="location_text"></span>
+                <button type="button" id="clear_location_button" class="link_button">Clear</button>
+              </div>
+              <p id="location_warning" class="location_warning" hidden></p>
+            </div>
 
-        <section class="card" aria-labelledby="stops_heading">
-          <h2 id="stops_heading" class="card_title">Stops</h2>
-          <p class="hint">Store names like “Target” or “Whole Foods”. We'll pick the best branch.</p>
-          <ol id="stops_list" class="stops_list"></ol>
-          <button type="button" id="add_stop_button" class="secondary_button">+ Add stop</button>
+            <ol id="stops_list" class="stops_list" aria-label="Stops"></ol>
+
+            <div class="spine_block spine_add">
+              <span class="spine_node node_add" aria-hidden="true"></span>
+              <button type="button" id="add_stop_button" class="add_stop_button">Add a stop</button>
+            </div>
+
+            <div class="spine_block spine_end">
+              <span class="spine_node node_end" aria-hidden="true"></span>
+              <label for="end_input" class="field_label">End</label>
+              <div class="field_row">
+                <input
+                  id="end_input"
+                  name="end"
+                  class="text_input"
+                  type="text"
+                  inputmode="text"
+                  autocomplete="street-address"
+                  maxlength="200"
+                  placeholder="Address"
+                />
+                <div id="home_choice" class="home_choice" hidden>
+                  <button type="button" id="use_home_button" class="chip_button" aria-pressed="false">Home</button>
+                </div>
+              </div>
+              <div class="end_options">
+                <label class="checkbox_row" for="save_home_checkbox">
+                  <input id="save_home_checkbox" type="checkbox" />
+                  <span>Save as home</span>
+                </label>
+                <button type="button" id="forget_home_button" class="link_button">Forget home</button>
+              </div>
+            </div>
+          </div>
+
           <label class="toggle_row" for="keep_order_toggle">
             <span class="toggle_text">
               <span class="toggle_label">Keep my order</span>
@@ -87,31 +119,6 @@
           </label>
         </section>
 
-        <section class="card" aria-labelledby="end_heading">
-          <h2 id="end_heading" class="card_title">End</h2>
-          <div id="home_choice" class="home_choice" hidden>
-            <button type="button" id="use_home_button" class="chip_button" aria-pressed="false">
-              <span aria-hidden="true">⌂</span> Home
-            </button>
-            <button type="button" id="forget_home_button" class="link_button">Forget home</button>
-          </div>
-          <label for="end_input" class="field_label">End address</label>
-          <input
-            id="end_input"
-            name="end"
-            class="text_input"
-            type="text"
-            inputmode="text"
-            autocomplete="street-address"
-            maxlength="200"
-            placeholder="Thims Ct, Hilliard, OH"
-          />
-          <label class="checkbox_row" for="save_home_checkbox">
-            <input id="save_home_checkbox" type="checkbox" />
-            <span>Save as home</span>
-          </label>
-        </section>
-
         <div id="message_box" class="message_box" role="alert" hidden>
           <p id="message_text"></p>
           <button type="button" id="message_sign_in_button" class="google_button" hidden>
@@ -119,17 +126,23 @@
           </button>
         </div>
 
-        <button type="submit" id="find_button" class="primary_button">
-          <span id="find_spinner" class="spinner" aria-hidden="true" hidden></span>
-          <span id="find_label">Find fastest route</span>
-        </button>
-        <p id="search_status" class="search_status" role="status" aria-live="polite" hidden></p>
+        <div class="find_bar">
+          <button type="submit" id="find_button" class="primary_button">
+            <span id="find_spinner" class="spinner" aria-hidden="true" hidden></span>
+            <span id="find_label">Find fastest route</span>
+          </button>
+          <p id="search_status" class="search_status" role="status" aria-live="polite" hidden></p>
+        </div>
       </form>
 
-      <section id="result_card" class="card result_card" aria-live="polite" hidden></section>
+      <section id="result_card" class="result_card" aria-live="polite" hidden></section>
     </main>
 
     <footer class="app_footer">
+      <p id="footer_account" class="footer_account" hidden>
+        <span id="account_email" class="account_email"></span>
+        <button type="button" id="sign_out_button" class="link_button">Sign out</button>
+      </p>
       <p id="uid_text" class="uid_text" hidden></p>
     </footer>
 

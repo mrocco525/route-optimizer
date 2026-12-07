@@ -118,6 +118,8 @@ npm run check:frontend -- --errors-only   # error messages only (1 real search)
 
 `npm run smoke` signs in to the Auth emulator with a fake Google token (only the emulator accepts it). The functions emulator reads the keys from `functions/.secret.local`; the scripts never see them. `check:frontend` signs in through the Auth emulator's fake Google screen, checks for sideways overflow and 44 px tap targets, and saves screenshots to `test-results/` (gitignored). Playwright's Chromium is installed once with `npx playwright install chromium` in `web`.
 
+UI screenshots (no searches): with `firebase emulators:start --only auth` and the dev server running, `npm run screenshots` (add `-- --dark` for dark mode) signs in through the Auth emulator, answers the search with a sample route and saves the planner and result at 390, 320 and 1280 px to `test-results/ui/`. It also fails if anything overflows sideways or a control is under 44 px.
+
 Home-screen app check (no searches): `npm run build && npm run preview` in `web`, then `npm run check:pwa`. It checks the manifest icons, the 180x180 apple-touch-icon, that the service worker registers only in the production build, and that it never caches Cloud Functions, Google or emulator requests.
 
 ## Compare providers (`npm run compare`)

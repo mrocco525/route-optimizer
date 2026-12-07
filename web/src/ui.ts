@@ -77,24 +77,24 @@ export interface StopHandlers {
 
 export interface StopListOptions {
   positions: readonly StopPosition[];
-  /** Keep my order locks every stop, so the pickers are disabled. */
+  /** Keep my order fixes every stop: the arrows show and the Any/First/Last pickers hide. */
   keep_order: boolean;
 }
 
-/** Any / First / Last for one stop. Hidden with a single stop, where it means nothing. */
-function position_picker(index: number, stop_count: number, options: StopListOptions, handlers: StopHandlers): HTMLSelectElement {
+/** Any / First / Last for one stop. */
+function position_picker(index: number, options: StopListOptions, handlers: StopHandlers): HTMLSelectElement {
   const select = create_element("select", "position_select");
   select.id = `stop_position_${index}`;
-  select.setAttribute("aria-label", `Position of stop ${index + 1}`);
+  select.setAttribute("aria-label", `Where stop ${index + 1} goes`);
   for (const position of ["any", "first", "last"] as const) {
     const option = create_element("option", undefined, STOP_POSITION_LABELS[position]);
     option.value = position;
     select.append(option);
   }
-  select.value = options.positions[index] ?? "any";
-  select.hidden = stop_count < 2;
-  select.disabled = options.keep_order;
-  select.title = options.keep_order ? "Keep my order is on: every stop stays where it is" : "Where this stop goes in the route";
+  const position = options.positions[index] ?? "any";
+  select.value = position;
+  select.dataset.locked = String(position !== "any");
+  select.title = "Where this stop goes in the route";
   select.addEventListener("change", () => handlers.on_position(index, select.value as StopPosition));
   return select;
 }
@@ -109,16 +109,24 @@ function icon_button(label: string, symbol: string, disabled: boolean, on_click:
   return button;
 }
 
+/**
+ * One row per stop on the route line: its number, the store name and the controls that matter
+ * right now. Arrows only with Keep my order (the order is otherwise chosen for you), the
+ * position picker only without it, and no remove button for a lone stop.
+ */
 export function render_stops(
   list: HTMLOListElement,
   stops: string[],
   handlers: StopHandlers,
   options: StopListOptions,
 ): void {
+  const several = stops.length > 1;
   list.replaceChildren(
     ...stops.map((value, index) => {
       const item = create_element("li", "stop_row");
-      const number = create_element("span", "stop_number", String(index + 1));
+      const position = options.positions[index] ?? "any";
+      item.dataset.locked = String(options.keep_order || position !== "any");
+      const number = create_element("span", "stop_number spine_node", String(index + 1));
       number.setAttribute("aria-hidden", "true");
 
       const input = create_element("input", "text_input stop_input");
@@ -126,20 +134,28 @@ export function render_stops(
       input.value = value;
       input.maxLength = MAX_STOP_LENGTH;
       input.id = `stop_input_${index}`;
-      input.placeholder = index === 0 ? "Target" : index === 1 ? "Whole Foods" : "Another store";
+      input.placeholder = index === 0 ? "Store, like Target" : index === 1 ? "Another store, like Kohl's" : "Another store";
       input.setAttribute("aria-label", `Stop ${index + 1}`);
       input.autocomplete = "off";
       input.enterKeyHint = "next";
       input.addEventListener("input", () => handlers.on_input(index, input.value));
 
       const controls = create_element("div", "stop_controls");
-      controls.append(
-        icon_button(`Move stop ${index + 1} up`, "↑", index === 0, () => handlers.on_move(index, -1)),
-        icon_button(`Move stop ${index + 1} down`, "↓", index === stops.length - 1, () => handlers.on_move(index, 1)),
-        icon_button(`Remove stop ${index + 1}`, "✕", stops.length === 1, () => handlers.on_remove(index)),
-      );
+      if (several && options.keep_order) {
+        controls.append(
+          icon_button(`Move stop ${index + 1} up`, "↑", index === 0, () => handlers.on_move(index, -1)),
+          icon_button(`Move stop ${index + 1} down`, "↓", index === stops.length - 1, () => handlers.on_move(index, 1)),
+        );
+      }
+      if (several && !options.keep_order) {
+        controls.append(position_picker(index, options, handlers));
+      }
+      if (several) {
+        const remove = icon_button(`Remove stop ${index + 1}`, "×", false, () => handlers.on_remove(index));
+        remove.classList.add("remove_button");
+        controls.append(remove);
+      }
 
-      controls.prepend(position_picker(index, stops.length, options, handlers));
       item.append(number, input, controls);
       return item;
     }),
@@ -234,8 +250,39 @@ function render_attribution(result: RouteResult): HTMLElement[] {
 
 // ---- Result card ----
 
+function lock_badge(stop: RouteResult["stops_in_order"][number]): HTMLElement | null {
+  if (!stop.locked) {
+    return null;
+  }
+  const label = stop.position === "first" ? "Locked first" : stop.position === "last" ? "Locked last" : "Locked in your order";
+  const badge = create_element("span", "result_stop_lock", stop.position === "any" ? "Your order" : STOP_POSITION_LABELS[stop.position]);
+  badge.setAttribute("aria-label", label);
+  badge.title = label;
+  return badge;
+}
+
+function leg_item(leg: RouteResult["legs"][number], timing_source: RouteResult["timing_source"]): HTMLLIElement {
+  const item = create_element("li", "result_leg");
+  item.setAttribute("aria-label", `${leg.from_label} to ${leg.to_label}`);
+  item.append(
+    create_element("span", "result_leg_time", format_drive_time(leg.minutes, timing_source)),
+    create_element("span", "result_leg_miles", format_miles(leg.miles)),
+  );
+  return item;
+}
+
+function end_item(kind: "start" | "end", label: string): HTMLLIElement {
+  const item = create_element("li", `result_point result_${kind}`);
+  item.append(create_element("span", "spine_node", ""), create_element("span", "result_point_label", label));
+  return item;
+}
+
+/**
+ * The trip as one route line: start, then each drive time on the line between places, each
+ * stop with its branch and address, then the end. The line draws in once when it appears.
+ */
 export function render_result(card: HTMLElement, result: RouteResult): void {
-  const heading = create_element("h2", "card_title", "Fastest route");
+  const heading = create_element("h2", "result_title", "Fastest route");
 
   const totals = create_element("p", "result_totals");
   totals.append(
@@ -243,47 +290,38 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
     create_element("span", "result_miles", format_miles(result.total_miles)),
   );
 
-  const stops_list = create_element("ol", "result_stops");
-  result.stops_in_order.forEach((stop) => {
+  const route = create_element("ol", "result_route");
+  const start_label = result.legs[0]?.from_label ?? "Start";
+  const end_label = result.legs[result.legs.length - 1]?.to_label ?? result.end_label;
+  route.append(end_item("start", start_label));
+  result.stops_in_order.forEach((stop, index) => {
+    const leg = result.legs[index];
+    if (leg) {
+      route.append(leg_item(leg, result.timing_source));
+    }
     const item = create_element("li", "result_stop");
-    const query = create_element("span", "result_stop_query", stop.query);
-    if (stop.locked) {
-      const lock_label =
-        stop.position === "first" ? "Locked first" : stop.position === "last" ? "Locked last" : "Locked in your order";
-      const lock = create_element("span", "result_stop_lock", "🔒");
-      lock.setAttribute("role", "img");
-      lock.setAttribute("aria-label", lock_label);
-      lock.title = lock_label;
-      query.append(" ", lock);
+    item.dataset.locked = String(stop.locked);
+    const name_line = create_element("span", "result_stop_name_line");
+    name_line.append(create_element("span", "result_stop_name", stop.name));
+    const badge = lock_badge(stop);
+    if (badge) {
+      name_line.append(badge);
     }
     item.append(
-      query,
-      create_element("span", "result_stop_name", stop.name),
+      create_element("span", "spine_node", String(index + 1)),
+      name_line,
       create_element("span", "result_stop_address", stop.address),
     );
-    stops_list.append(item);
+    if (stop.query.trim().toLowerCase() !== stop.name.trim().toLowerCase()) {
+      item.append(create_element("span", "result_stop_query", `You typed “${stop.query}”`));
+    }
+    route.append(item);
   });
-
-  const legs_heading = create_element("h3", "result_subtitle", "Each leg");
-  const legs_list = create_element("ul", "result_legs");
-  result.legs.forEach((leg) => {
-    const item = create_element("li", "result_leg");
-    const route = create_element("span", "result_leg_route");
-    route.append(
-      create_element("span", "result_leg_place", leg.from_label),
-      document.createTextNode(" → "),
-      create_element("span", "result_leg_place", leg.to_label),
-    );
-    item.append(
-      route,
-      create_element(
-        "span",
-        "result_leg_time",
-        `${format_drive_time(leg.minutes, result.timing_source)} · ${format_miles(leg.miles)}`,
-      ),
-    );
-    legs_list.append(item);
-  });
+  const last_leg = result.legs[result.stops_in_order.length];
+  if (last_leg) {
+    route.append(leg_item(last_leg, result.timing_source));
+  }
+  route.append(end_item("end", end_label));
 
   const actions = create_element("div", "result_actions");
   const maps_link = create_element("a", "primary_button maps_button", "Open in Google Maps");
@@ -291,22 +329,25 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
   maps_link.target = "_blank";
   maps_link.rel = "noopener noreferrer";
   actions.append(maps_link);
+  const secondary = create_element("div", "secondary_actions");
   if (result.apple_maps_url) {
-    const apple_link = create_element("a", "secondary_button result_action_button", "Open in Apple Maps");
+    const apple_link = create_element("a", "secondary_button", "Apple Maps");
     apple_link.href = result.apple_maps_url;
     apple_link.target = "_blank";
     apple_link.rel = "noopener noreferrer";
-    actions.append(apple_link);
+    apple_link.setAttribute("aria-label", "Open in Apple Maps");
+    secondary.append(apple_link);
   }
-  const share_button = create_element("button", "secondary_button result_action_button", "Share trip");
+  const share_button = create_element("button", "secondary_button", "Share trip");
   share_button.type = "button";
+  secondary.append(share_button);
   const share_status = create_element("p", "share_status");
   share_status.setAttribute("role", "status");
   share_status.hidden = true;
   share_button.addEventListener("click", () => share_trip(result, share_status));
-  actions.append(share_button, share_status);
+  actions.append(secondary, share_status);
 
-  card.replaceChildren(heading, totals, stops_list, legs_heading, legs_list, actions, ...render_attribution(result));
+  card.replaceChildren(heading, totals, route, actions, ...render_attribution(result));
   card.hidden = false;
 }
 
@@ -346,7 +387,19 @@ export type AccountView =
   | { state: "signed_out" }
   | { state: "signed_in"; email: string; uid: string; usage: UsageSummary | null };
 
+/** The short header line: "19 of 20 searches left" or "Premium". */
 export function usage_line(usage: UsageSummary | null): string {
+  if (!usage) {
+    return "";
+  }
+  if (usage.plan === "premium" || usage.searches_left === null) {
+    return "Premium";
+  }
+  return `${usage.searches_left} of ${usage.free_searches_per_month} searches left`;
+}
+
+/** The same, spelled out for the tooltip and screen readers. */
+export function usage_detail(usage: UsageSummary | null): string {
   if (!usage) {
     return "";
   }
@@ -356,14 +409,34 @@ export function usage_line(usage: UsageSummary | null): string {
   return `${usage.searches_left} of ${usage.free_searches_per_month} free searches left this month`;
 }
 
+/** "19 of 20 searches left", with "searches" dropped on narrow screens by CSS. */
+function render_usage_pill(element: HTMLElement, usage: UsageSummary | null): void {
+  const line = usage_line(usage);
+  const match = /^(\d+ of \d+ )searches( left)$/.exec(line);
+  if (!match) {
+    element.textContent = line;
+    return;
+  }
+  element.replaceChildren(
+    document.createTextNode(match[1]),
+    create_element("span", "usage_word", "searches"),
+    document.createTextNode(match[2]),
+  );
+}
+
 export function render_account(view: AccountView): void {
   get_element("auth_loading").hidden = view.state !== "loading";
   get_element("sign_in_button").hidden = view.state !== "signed_out";
   get_element("signed_in_box").hidden = view.state !== "signed_in";
+  get_element("footer_account").hidden = view.state !== "signed_in";
   const uid_text = get_element("uid_text");
+  const usage_text = get_element("usage_text");
   if (view.state === "signed_in") {
     get_element("account_email").textContent = view.email;
-    get_element("usage_text").textContent = usage_line(view.usage);
+    render_usage_pill(usage_text, view.usage);
+    usage_text.title = usage_detail(view.usage);
+    usage_text.setAttribute("aria-label", usage_detail(view.usage));
+    usage_text.hidden = view.usage === null;
     uid_text.textContent = `User ID: ${view.uid}`;
     uid_text.hidden = false;
   } else {

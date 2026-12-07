@@ -1,5 +1,6 @@
 // App entry: wires the form, sign-in and the find_best_route call together.
 
+import "@fontsource-variable/overpass";
 import "./styles.css";
 import type { User } from "firebase/auth";
 import {
@@ -182,6 +183,7 @@ function refresh_home(): void {
     use_home = false;
   }
   home_choice.hidden = !home;
+  forget_home_button.hidden = !home;
   use_home_button.setAttribute("aria-pressed", String(use_home));
   use_home_button.title = home ? home.label : "";
   save_home_checkbox.disabled = use_home;

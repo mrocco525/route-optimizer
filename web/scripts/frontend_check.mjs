@@ -44,14 +44,32 @@ async function fill_example(page, stops) {
   await page.fill("#end_input", "Thims Ct, Hilliard, OH");
 }
 
+/**
+ * Signs in through the Auth emulator's fake Google screen, opened by `trigger`. Reuses an
+ * existing test account when there is one; the emulator's form sometimes ignores a click, so a
+ * stalled popup is closed and opened again.
+ */
 async function sign_in_through_popup(page, email, trigger = "#find_button") {
-  const [popup] = await Promise.all([page.waitForEvent("popup"), page.click(trigger)]);
-  await popup.waitForLoadState("networkidle");
-  await popup.click("text=Add new account");
-  await popup.waitForSelector("#email-input", { state: "visible" });
-  await popup.fill("#email-input", email);
-  await popup.fill("#display-name-input", "Frontend Check");
-  await popup.click("#sign-in");
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const [popup] = await Promise.all([page.waitForEvent("popup"), page.click(trigger)]);
+    await popup.waitForLoadState("networkidle");
+    const existing = popup.locator("li.js-reuse-account", { hasText: email });
+    if ((await existing.count()) > 0) {
+      await existing.first().click();
+    } else {
+      await popup.click("li.js-new-account");
+      await popup.waitForSelector("#email-input", { state: "visible" });
+      await popup.fill("#email-input", email);
+      await popup.fill("#display-name-input", "Frontend Check");
+      await popup.click("#sign-in");
+    }
+    await popup.waitForEvent("close", { timeout: 6000 }).catch(() => undefined);
+    if (popup.isClosed()) {
+      return;
+    }
+    await popup.close();
+  }
+  throw new Error("Couldn't sign in through the Auth emulator");
 }
 
 async function message_text(page) {
@@ -96,7 +114,7 @@ async function result_checks(page, label) {
     card.attribution.includes("Google Maps") ||
     (card.attribution.some((line) => line.includes("Powered by Geoapify") && line.includes("OpenStreetMap contributors")));
   record(`${label}: attribution line`, attribution_ok, card.attribution.join(" / "));
-  record(`${label}: searches-left counter`, /\d+ of \d+ free searches left this month|Premium/.test(card.usage), card.usage);
+  record(`${label}: searches-left counter`, /\d+ of \d+ (searches )?left|Premium/.test(card.usage), card.usage);
 }
 
 async function seed_usage(uid, count) {
