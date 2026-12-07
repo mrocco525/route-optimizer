@@ -22,6 +22,7 @@ import {
 import { MapApiError } from "../map_api_error";
 import { GEOAPIFY_MATRIX_BILLING, pair_key } from "../matrix_plan";
 import type { LatLng, LegCost, Place } from "../types";
+import type { StopCategory } from "../stop_categories";
 import { brand_wikidata_for } from "../store_aliases";
 import { filter_by_name, merge_same_store } from "./name_matching";
 import type { BranchSearchResult, MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
@@ -38,8 +39,15 @@ export interface GeoapifyPlaceProperties {
   address_line2?: string;
   lat?: number;
   lon?: number;
+  opening_hours?: string;
   /** The raw OpenStreetMap tags, e.g. raw.brand and raw["brand:wikidata"]. */
   datasource?: { raw?: Record<string, unknown> };
+}
+
+/** opening_hours from the top-level property or the raw tags, or undefined. */
+function opening_hours_of(properties: GeoapifyPlaceProperties): string | undefined {
+  const top = typeof properties.opening_hours === "string" ? properties.opening_hours.trim() : "";
+  return top || raw_tag(properties, "opening_hours");
 }
 
 /** A raw OpenStreetMap tag, or undefined when it's missing or blank. */
@@ -88,6 +96,7 @@ export function to_geoapify_place(properties: GeoapifyPlaceProperties): Place | 
     business_status: null,
     brand: raw_tag(properties, "brand"),
     brand_wikidata: raw_tag(properties, "brand:wikidata"),
+    opening_hours: opening_hours_of(properties),
   };
 }
 
@@ -331,6 +340,19 @@ export function create_geoapify_provider(api_key: string): MapProvider {
         return { places: broad_result.value, path: "broad" };
       }
       throw broad_result.error;
+    },
+
+    async find_category(category: StopCategory, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult> {
+      const url = url_with_key(GEOAPIFY_PLACES_URL, {
+        categories: category.geoapify_categories,
+        filter: `circle:${lon_lat(center)},${Math.round(radius_m)}`,
+        bias: `proximity:${lon_lat(center)}`,
+        limit: String(limit),
+      });
+      counts.place_search_requests += 1;
+      const places = parse_places_response(await geoapify_json(url, "Geoapify Places"));
+      add_credits(Math.max(1, Math.ceil(places.length / PLACES_PER_CREDIT)));
+      return { places: merge_same_store(places, SAME_STORE_METERS), path: "category" };
     },
 
     async route_matrix(requests: ProviderMatrixRequest[]): Promise<Map<string, LegCost | null>> {

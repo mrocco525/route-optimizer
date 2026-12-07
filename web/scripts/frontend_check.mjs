@@ -40,6 +40,12 @@ async function fill_example(page, stops) {
       await page.click("#add_stop_button");
     }
     await page.fill(`#stop_input_${index}`, stops[index]);
+    // Close the autofill list, as a tap elsewhere would, so it doesn't cover the next control.
+    await page.press(`#stop_input_${index}`, "Escape");
+  }
+  // A round trip from an earlier run would hide the end field.
+  if ((await page.getAttribute("#round_trip_button", "aria-pressed")) === "true") {
+    await page.click("#round_trip_button");
   }
   await page.fill("#end_input", "Thims Ct, Hilliard, OH");
 }

@@ -1,6 +1,10 @@
 // DOM rendering helpers. No Firebase calls here.
 
-import type { RouteResult, UsageSummary } from "./firebase_client";
+import { attach_autocomplete } from "./autocomplete";
+import type { AlternativeRoute, RouteResult, RouteView, StopInOrder, UsageSummary } from "./firebase_client";
+import type { SavedTrip } from "./saved_trips";
+import type { Suggestion } from "./store_suggestions";
+import { finish_line, format_time, type TripTimes } from "./trip_times";
 import { STOP_POSITION_LABELS, type StopPosition } from "./stop_positions";
 
 export const MAX_STOPS = 3;
@@ -79,6 +83,8 @@ export interface StopListOptions {
   positions: readonly StopPosition[];
   /** Keep my order fixes every stop: the arrows show and the Any/First/Last pickers hide. */
   keep_order: boolean;
+  /** Autofill suggestions for what's typed in a stop. */
+  suggest: (typed: string) => Suggestion[];
 }
 
 /** Any / First / Last for one stop. */
@@ -139,6 +145,10 @@ export function render_stops(
       input.autocomplete = "off";
       input.enterKeyHint = "next";
       input.addEventListener("input", () => handlers.on_input(index, input.value));
+      const combo = attach_autocomplete(input, {
+        suggest: options.suggest,
+        on_pick: (label) => handlers.on_input(index, label),
+      });
 
       const controls = create_element("div", "stop_controls");
       if (several && options.keep_order) {
@@ -156,10 +166,40 @@ export function render_stops(
         controls.append(remove);
       }
 
-      item.append(number, input, controls);
+      item.append(number, combo, controls);
       return item;
     }),
   );
+}
+
+// ---- Saved trips ----
+
+export interface SavedTripHandlers {
+  on_load: (trip: SavedTrip) => void;
+  on_remove: (trip: SavedTrip) => void;
+}
+
+/** One chip per saved trip: tap to fill the planner, × to forget it. Hidden when there are none. */
+export function render_saved_trips(container: HTMLElement, trips: readonly SavedTrip[], handlers: SavedTripHandlers): void {
+  container.hidden = trips.length === 0;
+  if (trips.length === 0) {
+    container.replaceChildren();
+    return;
+  }
+  const heading = create_element("h2", "saved_trips_title", "Saved trips");
+  const list = create_element("ul", "saved_trip_list");
+  for (const trip of trips) {
+    const item = create_element("li", "saved_trip");
+    const load = create_element("button", "saved_trip_load", trip.name);
+    load.type = "button";
+    load.title = trip.stops.join(", ");
+    load.addEventListener("click", () => handlers.on_load(trip));
+    const remove = icon_button(`Forget ${trip.name}`, "×", false, () => handlers.on_remove(trip));
+    remove.classList.add("saved_trip_remove");
+    item.append(load, remove);
+    list.append(item);
+  }
+  container.replaceChildren(heading, list);
 }
 
 // ---- Sharing ----
@@ -250,7 +290,21 @@ function render_attribution(result: RouteResult): HTMLElement[] {
 
 // ---- Result card ----
 
-function lock_badge(stop: RouteResult["stops_in_order"][number]): HTMLElement | null {
+export interface ResultOptions {
+  /** The route on screen: the fastest, or one with another branch swapped in. */
+  view: RouteView;
+  /** The swap being shown, or null for the fastest route. */
+  alternative: AlternativeRoute | null;
+  times: TripTimes;
+  round_trip: boolean;
+  now_ms: number;
+  default_trip_name: string;
+  on_swap: (alternative: AlternativeRoute) => void;
+  on_back: () => void;
+  on_save_trip: (name: string) => void;
+}
+
+function lock_badge(stop: StopInOrder): HTMLElement | null {
   if (!stop.locked) {
     return null;
   }
@@ -271,33 +325,155 @@ function leg_item(leg: RouteResult["legs"][number], timing_source: RouteResult["
   return item;
 }
 
-function end_item(kind: "start" | "end", label: string): HTMLLIElement {
+function end_item(kind: "start" | "end", label: string, time_text: string | null): HTMLLIElement {
   const item = create_element("li", `result_point result_${kind}`);
   item.append(create_element("span", "spine_node", ""), create_element("span", "result_point_label", label));
+  if (time_text) {
+    item.append(create_element("span", "result_point_time", time_text));
+  }
   return item;
 }
 
+/** Letters and digits only, lowercase: "Kohl's" and "kohls" give the same key. */
+function loose_key(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** "$2.899" when the price has tenths of a cent, else "$2.90". */
+function format_price(price: number): string {
+  const tenths_of_cents = Math.round(price * 1000);
+  return `$${tenths_of_cents % 10 === 0 ? price.toFixed(2) : price.toFixed(3)}`;
+}
+
+function fuel_line(stop: StopInOrder): HTMLElement | null {
+  if (!stop.fuel_prices || stop.fuel_prices.length === 0) {
+    return null;
+  }
+  const line = create_element("span", "result_stop_fuel");
+  line.textContent = stop.fuel_prices.map((fuel) => `${fuel.label} ${format_price(fuel.price)}`).join(", ");
+  return line;
+}
+
+/** The other branch of this stop, offered as a one-tap swap with the time difference. */
+function swap_button(alternative: AlternativeRoute, on_swap: (alternative: AlternativeRoute) => void): HTMLButtonElement {
+  const button = create_element("button", "swap_button");
+  button.type = "button";
+  const delta = alternative.delta_minutes;
+  const difference = delta === 0 ? "same time" : delta > 0 ? `+${delta} min` : `${delta} min`;
+  const street = alternative.address.split(",")[0];
+  button.append(
+    create_element("span", "swap_label", `Use ${alternative.name}, ${street}`),
+    create_element("span", "swap_delta", difference),
+  );
+  button.setAttribute("aria-label", `Use ${alternative.name} at ${alternative.address} instead, ${difference}`);
+  button.addEventListener("click", () => on_swap(alternative));
+  return button;
+}
+
+function save_trip_form(default_name: string, on_save: (name: string) => void, status: HTMLElement): HTMLElement {
+  const wrapper = create_element("div", "save_trip");
+  const open_button = create_element("button", "secondary_button", "Save trip");
+  open_button.type = "button";
+  const form = create_element("div", "save_trip_form");
+  form.hidden = true;
+  const input = create_element("input", "text_input save_trip_input");
+  input.type = "text";
+  input.maxLength = 40;
+  input.value = default_name;
+  input.setAttribute("aria-label", "Trip name");
+  const save = create_element("button", "primary_button save_trip_confirm", "Save");
+  save.type = "button";
+  const cancel = create_element("button", "link_button", "Cancel");
+  cancel.type = "button";
+  form.append(input, save, cancel);
+  open_button.addEventListener("click", () => {
+    form.hidden = false;
+    open_button.hidden = true;
+    input.focus();
+    input.select();
+  });
+  cancel.addEventListener("click", () => {
+    form.hidden = true;
+    open_button.hidden = false;
+  });
+  const confirm = () => {
+    const name = input.value.trim();
+    if (!name) {
+      input.focus();
+      return;
+    }
+    on_save(name);
+    form.hidden = true;
+    open_button.hidden = false;
+    show_share_status(status, `Saved “${name}”`);
+  };
+  save.addEventListener("click", confirm);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      confirm();
+    }
+  });
+  wrapper.append(open_button, form);
+  return wrapper;
+}
+
 /**
- * The trip as one route line: start, then each drive time on the line between places, each
- * stop with its branch and address, then the end. The line draws in once when it appears.
+ * The trip as one route line: a map, the start, each drive time on the line between places,
+ * each stop with its branch, address, arrival time, hours and gas prices, then the end. Each
+ * stop offers its other branch. The line draws in once when it appears.
  */
-export function render_result(card: HTMLElement, result: RouteResult): void {
-  const heading = create_element("h2", "result_title", "Fastest route");
+export function render_result(card: HTMLElement, result: RouteResult, options: ResultOptions): void {
+  const { view, alternative, times } = options;
+  const shown: RouteResult = { ...result, ...view };
+
+  const heading = create_element(
+    "h2",
+    "result_title",
+    alternative ? `With ${alternative.name} on ${alternative.address.split(",")[0]}` : "Fastest route",
+  );
 
   const totals = create_element("p", "result_totals");
   totals.append(
-    create_element("span", "result_minutes", format_drive_time(result.total_minutes, result.timing_source)),
-    create_element("span", "result_miles", format_miles(result.total_miles)),
+    create_element("span", "result_minutes", format_drive_time(view.total_minutes, view.timing_source)),
+    create_element("span", "result_miles", format_miles(view.total_miles)),
   );
+  const finish = create_element("p", "result_finish", finish_line(times.finish_ms, options.now_ms, options.round_trip));
+
+  const banner = alternative ? create_element("div", "swap_banner") : null;
+  if (banner && alternative) {
+    const delta = alternative.delta_minutes;
+    banner.append(
+      create_element(
+        "span",
+        undefined,
+        `${delta > 0 ? `${delta} min longer` : delta < 0 ? `${-delta} min shorter` : "Same time"} than the fastest route.`,
+      ),
+    );
+    const back = create_element("button", "link_button", "Back to fastest route");
+    back.type = "button";
+    back.addEventListener("click", options.on_back);
+    banner.append(back);
+  }
+
+  const map = create_element("div", "result_map");
+  map.setAttribute("aria-hidden", "true");
+  const map_image = create_element("img", "result_map_image");
+  map_image.id = "route_map_image";
+  map_image.alt = "";
+  map_image.width = 600;
+  map_image.height = 300;
+  map_image.hidden = true;
+  map.append(map_image);
 
   const route = create_element("ol", "result_route");
-  const start_label = result.legs[0]?.from_label ?? "Start";
-  const end_label = result.legs[result.legs.length - 1]?.to_label ?? result.end_label;
-  route.append(end_item("start", start_label));
-  result.stops_in_order.forEach((stop, index) => {
-    const leg = result.legs[index];
+  const start_label = view.legs[0]?.from_label ?? "Start";
+  const end_label = view.legs[view.legs.length - 1]?.to_label ?? result.end_label;
+  route.append(end_item("start", start_label, `Leave ${format_time(times.departure_ms)}`));
+  view.stops_in_order.forEach((stop, index) => {
+    const leg = view.legs[index];
     if (leg) {
-      route.append(leg_item(leg, result.timing_source));
+      route.append(leg_item(leg, view.timing_source));
     }
     const item = create_element("li", "result_stop");
     item.dataset.locked = String(stop.locked);
@@ -307,32 +483,45 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
     if (badge) {
       name_line.append(badge);
     }
-    item.append(
-      create_element("span", "spine_node", String(index + 1)),
-      name_line,
-      create_element("span", "result_stop_address", stop.address),
-    );
-    if (stop.query.trim().toLowerCase() !== stop.name.trim().toLowerCase()) {
+    item.append(create_element("span", "spine_node", String(index + 1)), name_line, create_element("span", "result_stop_address", stop.address));
+    const meta = create_element("span", "result_stop_meta");
+    meta.append(create_element("span", "result_stop_arrive", `Arrive ${format_time(times.arrive_ms[index])}`));
+    if (stop.hours) {
+      meta.append(create_element("span", `result_stop_hours hours_${stop.hours.status}`, stop.hours.note));
+    }
+    item.append(meta);
+    const fuel = fuel_line(stop);
+    if (fuel) {
+      item.append(fuel);
+    }
+    if (stop.category_label) {
+      item.append(create_element("span", "result_stop_query", stop.category_label));
+    } else if (!loose_key(stop.name).startsWith(loose_key(stop.query))) {
       item.append(create_element("span", "result_stop_query", `You typed “${stop.query}”`));
+    }
+    if (!alternative) {
+      for (const other of result.alternatives.filter((alt) => alt.stop_query === stop.query && alt.replaces_name === stop.name)) {
+        item.append(swap_button(other, options.on_swap));
+      }
     }
     route.append(item);
   });
-  const last_leg = result.legs[result.stops_in_order.length];
+  const last_leg = view.legs[view.stops_in_order.length];
   if (last_leg) {
-    route.append(leg_item(last_leg, result.timing_source));
+    route.append(leg_item(last_leg, view.timing_source));
   }
-  route.append(end_item("end", end_label));
+  route.append(end_item("end", end_label, `${options.round_trip ? "Back" : "Arrive"} ${format_time(times.finish_ms)}`));
 
   const actions = create_element("div", "result_actions");
   const maps_link = create_element("a", "primary_button maps_button", "Open in Google Maps");
-  maps_link.href = result.maps_url;
+  maps_link.href = view.maps_url;
   maps_link.target = "_blank";
   maps_link.rel = "noopener noreferrer";
   actions.append(maps_link);
   const secondary = create_element("div", "secondary_actions");
-  if (result.apple_maps_url) {
+  if (view.apple_maps_url) {
     const apple_link = create_element("a", "secondary_button", "Apple Maps");
-    apple_link.href = result.apple_maps_url;
+    apple_link.href = view.apple_maps_url;
     apple_link.target = "_blank";
     apple_link.rel = "noopener noreferrer";
     apple_link.setAttribute("aria-label", "Open in Apple Maps");
@@ -344,11 +533,35 @@ export function render_result(card: HTMLElement, result: RouteResult): void {
   const share_status = create_element("p", "share_status");
   share_status.setAttribute("role", "status");
   share_status.hidden = true;
-  share_button.addEventListener("click", () => share_trip(result, share_status));
-  actions.append(secondary, share_status);
+  share_button.addEventListener("click", () => share_trip(shown, share_status));
+  actions.append(secondary, save_trip_form(options.default_trip_name, options.on_save_trip, share_status), share_status);
 
-  card.replaceChildren(heading, totals, route, actions, ...render_attribution(result));
+  const attribution = render_attribution(shown);
+  if (view.stops_in_order.some((stop) => stop.fuel_prices && stop.fuel_prices.length > 0)) {
+    const fuel_source = create_element("p", "timing_attribution", "Gas prices by Google");
+    fuel_source.setAttribute("translate", "no");
+    attribution.push(fuel_source);
+  }
+
+  card.replaceChildren(
+    ...[heading, totals, finish, banner, map, route, actions, ...attribution].filter((node): node is HTMLElement => node !== null),
+  );
   card.hidden = false;
+}
+
+/** Shows the route map once it arrives; null leaves the space empty. */
+export function show_route_map(image: string | null): void {
+  const element = document.getElementById("route_map_image") as HTMLImageElement | null;
+  if (!element) {
+    return;
+  }
+  if (image) {
+    element.src = image;
+    element.hidden = false;
+    element.parentElement?.classList.add("loaded");
+  } else {
+    element.parentElement?.setAttribute("hidden", "");
+  }
 }
 
 // ---- Messages ----

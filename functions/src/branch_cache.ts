@@ -18,6 +18,8 @@ export interface CachedBranch {
   lat: number;
   lon: number;
   provider_id: string;
+  /** OpenStreetMap opening_hours, when known (v3 and later). */
+  opening_hours?: string | null;
 }
 
 export interface BranchCacheKeyParts {
@@ -39,10 +41,10 @@ export function normalize_store_name(store: string): string {
 }
 
 /**
- * Bumped when matching changes, so entries saved under the old rules (like the empty result
- * cached for "kohls" before store_aliases.ts) are never read again.
+ * Bumped when what's cached changes, so older entries are never read again: v2 dropped results
+ * saved before store_aliases.ts (like the empty one for "kohls"), v3 added opening hours.
  */
-export const BRANCH_CACHE_KEY_VERSION = "v2";
+export const BRANCH_CACHE_KEY_VERSION = "v3";
 
 /** A Firestore-safe document ID: version, provider, store name, center rounded to 2 decimals, radius. */
 export function branch_cache_key(parts: BranchCacheKeyParts): string {
@@ -66,7 +68,16 @@ export function is_fresh(expires_at: Date | null, now: Date): boolean {
 export function to_cached_branches(places: Place[]): CachedBranch[] {
   return places.flatMap((place) =>
     place.location
-      ? [{ name: place.name, address: place.address, lat: place.location.lat, lon: place.location.lng, provider_id: place.id }]
+      ? [
+          {
+            name: place.name,
+            address: place.address,
+            lat: place.location.lat,
+            lon: place.location.lng,
+            provider_id: place.id,
+            ...(place.opening_hours ? { opening_hours: place.opening_hours } : {}),
+          },
+        ]
       : [],
   );
 }
@@ -94,6 +105,7 @@ export function from_cached_branches(value: unknown): Place[] | null {
         address: typeof branch.address === "string" ? branch.address : "",
         location: { lat: branch.lat, lng: branch.lon },
         business_status: null,
+        ...(typeof branch.opening_hours === "string" && branch.opening_hours ? { opening_hours: branch.opening_hours } : {}),
       },
     ];
   });

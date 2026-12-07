@@ -42,6 +42,8 @@
 
     <main class="app_main">
       <form id="route_form" class="planner" novalidate>
+        <section id="saved_trips" class="saved_trips" aria-label="Saved trips" hidden></section>
+
         <section class="route_card" aria-label="Your route">
           <div class="route_spine">
             <div class="spine_block spine_start">
@@ -84,7 +86,8 @@
             <div class="spine_block spine_end">
               <span class="spine_node node_end" aria-hidden="true"></span>
               <label for="end_input" class="field_label">End</label>
-              <div class="field_row">
+              <p id="round_trip_text" class="round_trip_text" hidden>Back where you started</p>
+              <div id="end_field_row" class="field_row">
                 <input
                   id="end_input"
                   name="end"
@@ -100,7 +103,8 @@
                 </div>
               </div>
               <div class="end_options">
-                <label class="checkbox_row" for="save_home_checkbox">
+                <button type="button" id="round_trip_button" class="chip_button small_chip" aria-pressed="false">Back to start</button>
+                <label id="save_home_row" class="checkbox_row" for="save_home_checkbox">
                   <input id="save_home_checkbox" type="checkbox" />
                   <span>Save as home</span>
                 </label>
@@ -117,6 +121,33 @@
             <input id="keep_order_toggle" class="toggle_input" type="checkbox" role="switch" />
             <span class="toggle_track" aria-hidden="true"><span class="toggle_thumb"></span></span>
           </label>
+
+          <div class="trip_settings">
+            <label class="setting" for="leave_select">
+              <span class="setting_label">Leave</span>
+              <select id="leave_select" class="setting_select">
+                <option value="now">Now</option>
+                <option value="15">In 15 min</option>
+                <option value="30">In 30 min</option>
+                <option value="60">In 1 hour</option>
+                <option value="time">Pick a time</option>
+              </select>
+            </label>
+            <input id="leave_time_input" class="setting_select leave_time" type="time" aria-label="Leave at" hidden />
+            <label class="setting" for="dwell_select">
+              <span class="setting_label">At each stop</span>
+              <select id="dwell_select" class="setting_select">
+                <option value="0">No time</option>
+                <option value="5">5 min</option>
+                <option value="10">10 min</option>
+                <option value="15" selected>15 min</option>
+                <option value="20">20 min</option>
+                <option value="30">30 min</option>
+                <option value="45">45 min</option>
+                <option value="60">1 hour</option>
+              </select>
+            </label>
+          </div>
         </section>
 
         <div id="message_box" class="message_box" role="alert" hidden>

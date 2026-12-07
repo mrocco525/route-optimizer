@@ -4,14 +4,36 @@
 import { HttpsError } from "firebase-functions/v2/https";
 import type { BranchCache } from "./branch_cache";
 import { search_center, search_radius_meters, select_branches, type PlaceWithLocation } from "./branch_selection";
-import { BRANCH_SEARCH_LIMIT, METERS_PER_MILE, SEARCH_RADIUS_ROUNDING_METERS, SHOW_APPLE_MAPS_LINK, type ProviderName } from "./config";
+import {
+  BRANCH_SEARCH_LIMIT,
+  DEFAULT_DWELL_MINUTES,
+  METERS_PER_MILE,
+  SEARCH_RADIUS_ROUNDING_METERS,
+  SHOW_APPLE_MAPS_LINK,
+  type ProviderName,
+} from "./config";
+import type { FuelPrice, FuelPriceLookup } from "./fuel_prices";
 import { build_apple_maps_url, build_maps_url, type MapsDestination, type MapsLinkInput, type MapsOrigin } from "./maps_link";
 import { needed_pairs, pair_key, plan_matrix_requests } from "./matrix_plan";
-import { find_best_plan, type PlannedLeg } from "./optimizer";
+import { check_hours, wall_clock } from "./opening_hours_check";
+import { find_best_plan, type OptimizerResult, type PlannedLeg } from "./optimizer";
 import type { BranchSearchPath, MapProvider, MatrixPoint } from "./providers/types";
+import { find_stop_category } from "./stop_categories";
 import { canonical_store_name } from "./store_aliases";
 import { pad_seconds, type RouteTimer, type TimingFallbackReason, type TimingOutcome } from "./route_timing";
-import type { LatLng, LegCost, Place, RouteRequest, RouteResult, TimingSource } from "./types";
+import type {
+  AlternativeRoute,
+  Departure,
+  LatLng,
+  LegCost,
+  Place,
+  RouteRequest,
+  RouteResult,
+  RouteView,
+  StopInOrder,
+  StopPosition,
+  TimingSource,
+} from "./types";
 
 export const START_NODE_ID = "start";
 export const END_NODE_ID = "end";
@@ -71,12 +93,19 @@ export interface PlanOptions {
   branch_cache?: BranchCache | null;
   /** Times the winning route when the provider isn't Google. Absent means padded times. */
   route_timer?: RouteTimer | null;
+  /** Gas prices for gas-station stops. Absent means no prices. Failures never fail a search. */
+  fuel_lookup?: FuelPriceLookup | null;
   /** Multiplies Geoapify's free-flow times when Google timing isn't used. */
   time_factor: number;
   stats?: SearchStats;
   /** Milliseconds; replaceable in tests. */
   clock?: () => number;
+  /** Epoch milliseconds for "leave now" when the request has no departure; replaceable in tests. */
+  now?: () => number;
 }
+
+/** Used for opening hours when the app doesn't send a departure. */
+export const DEFAULT_TIME_ZONE = "America/New_York";
 
 interface BranchNode {
   id: string;
@@ -121,6 +150,27 @@ export function shown_times(
   return { legs, total: sum_legs(legs), source: "padded" };
 }
 
+/**
+ * Legs for another plan, on the same scale as the shown route: its raw matrix times times the
+ * ratio between the shown and raw totals of the fastest route. Shown as "about".
+ */
+export function scaled_legs(raw_legs: PlannedLeg[], ratio: number): LegCost[] {
+  return raw_legs.map((leg) => ({ seconds: leg.seconds * ratio, meters: leg.meters }));
+}
+
+/** Arrival and leave times at each stop: legs[i] ends at stop i; every stop takes dwell minutes. */
+export function stop_times(departure: Departure, legs: LegCost[], stop_count: number): { arrive_ms: number; leave_ms: number }[] {
+  const times: { arrive_ms: number; leave_ms: number }[] = [];
+  let clock = departure.epoch_ms;
+  for (let index = 0; index < stop_count; index += 1) {
+    clock += (legs[index]?.seconds ?? 0) * 1000;
+    const arrive_ms = clock;
+    clock += departure.dwell_minutes * 60_000;
+    times.push({ arrive_ms, leave_ms: clock });
+  }
+  return times;
+}
+
 export async function plan_route(
   provider: MapProvider,
   route_request: RouteRequest,
@@ -145,18 +195,25 @@ async function plan_route_inner(
   clock: () => number,
 ): Promise<PlannedRoute> {
   const { start, end, stops, keep_order } = route_request;
-  const positions = stops.map((_, index) => route_request.stop_positions?.[index] ?? "any");
+  const positions: StopPosition[] = stops.map((_, index) => route_request.stop_positions?.[index] ?? "any");
+  const categories = stops.map((stop) => find_stop_category(stop));
+  const departure: Departure = route_request.departure ?? {
+    epoch_ms: (options.now ?? Date.now)(),
+    time_zone: DEFAULT_TIME_ZONE,
+    dwell_minutes: DEFAULT_DWELL_MINUTES,
+  };
   const elapsed = (since: number) => Math.round(clock() - since);
 
   // Step 4: resolve a typed start and end at the same time. A typed end is biased to a GPS start.
-  // The stop searches can't start yet: their search circle comes from these two locations.
+  // A round trip ends at the start, so its end needs no lookup. The stop searches can't start yet:
+  // their search circle comes from these two locations.
   const geocode_started = clock();
   const gps_start: LatLng | null = start.kind === "coords" ? { lat: start.lat, lng: start.lng } : null;
   const [start_place, end_place] = await Promise.all([
     start.kind === "text" ? provider.geocode(start.text, null) : Promise.resolve(null),
     end.kind === "text"
       ? provider.geocode(end.text, gps_start)
-      : provider.has_google_place_ids
+      : end.kind === "start" || provider.has_google_place_ids
         ? Promise.resolve(null)
         : // A saved home from a provider without Google place IDs is found again by its label.
           provider.geocode(end.label, gps_start),
@@ -178,9 +235,10 @@ async function plan_route_inner(
     throw new HttpsError("not-found", "Couldn't find your saved home. Type the end address instead.");
   }
   // A saved Google home (place_id) has no coordinates; the search then centers on the start.
-  const end_location = end_place?.location ?? null;
+  const end_location = end.kind === "start" ? start_location : (end_place?.location ?? null);
 
-  // Step 5: find branches for every stop at the same time (cache first), then keep the smallest detours.
+  // Step 5: find branches for every stop at the same time (cache first), then keep the smallest
+  // detours. A kind of place ("Any gas station") is searched by category instead of by name.
   const center = search_center(start_location, end_location);
   const radius_meters =
     Math.round(search_radius_meters(start_location, end_location) / SEARCH_RADIUS_ROUNDING_METERS) *
@@ -190,8 +248,9 @@ async function plan_route_inner(
 
   const find_stop = async (stop: string, stop_index: number): Promise<Place[]> => {
     const search_started = clock();
+    const category = categories[stop_index];
     // "kohls" is searched as "Kohl's" (store_aliases.ts); unknown names go as typed.
-    const search_name = canonical_store_name(stop);
+    const search_name = category ? `category:${category.id}` : canonical_store_name(stop);
     const key = { provider: provider.provider_name, store: search_name, center, radius_m: radius_meters };
     let places: Place[] | null = null;
     let path: StopSearchStats["path"] = "cache";
@@ -199,7 +258,9 @@ async function plan_route_inner(
       places = await cache.get(key).catch(() => null);
     }
     if (places === null) {
-      const found = await provider.find_branches(search_name, center, radius_meters, limit);
+      const found = category
+        ? await provider.find_category(category, center, radius_meters, limit)
+        : await provider.find_branches(search_name, center, radius_meters, limit);
       places = found.places;
       path = found.path;
       if (cache) {
@@ -214,10 +275,8 @@ async function plan_route_inner(
   const branch_nodes_per_stop: BranchNode[][] = stop_results.map((places, stop_index) => {
     const branches = select_branches(places, start_location, end_location);
     if (branches.length === 0) {
-      throw new HttpsError(
-        "not-found",
-        `Couldn't find ${stops[stop_index]} near your route. Check the spelling and try again.`,
-      );
+      const what = categories[stop_index] ? categories[stop_index]!.label.replace(/^Any /, "a ") : stops[stop_index];
+      throw new HttpsError("not-found", `Couldn't find ${what} near your route. Check the spelling and try again.`);
     }
     return branches.map((place, branch_index) => ({
       id: `stop_${stop_index}_branch_${branch_index}`,
@@ -235,7 +294,13 @@ async function plan_route_inner(
     google_place_id: start.kind === "text" && start_place ? google_id(provider, start_place) : null,
   };
   const end_google_id =
-    end.kind === "place_id" ? (provider.has_google_place_ids ? end.place_id : null) : google_id(provider, end_place as Place);
+    end.kind === "place_id"
+      ? provider.has_google_place_ids
+        ? end.place_id
+        : null
+      : end.kind === "start"
+        ? start_point.google_place_id
+        : google_id(provider, end_place as Place);
   const end_point: MatrixPoint = { id: END_NODE_ID, location: end_location, google_place_id: end_google_id };
   const points = new Map<string, MatrixPoint>([
     [START_NODE_ID, start_point],
@@ -265,14 +330,9 @@ async function plan_route_inner(
   stats.matrix_ms = elapsed(matrix_started);
 
   // Step 7: optimize. Branches and order come only from the provider's matrix.
-  const plan = find_best_plan({
-    start_id: START_NODE_ID,
-    end_id: END_NODE_ID,
-    stops: stops.map((query, stop_index) => ({ query, branches: branch_nodes_per_stop[stop_index] })),
-    leg_cost: (from_id, to_id) => legs.get(pair_key(from_id, to_id)) ?? null,
-    keep_order,
-    positions,
-  });
+  const leg_cost = (from_id: string, to_id: string) => legs.get(pair_key(from_id, to_id)) ?? null;
+  const optimizer_stops = stops.map((query, stop_index) => ({ query, branches: branch_nodes_per_stop[stop_index] }));
+  const plan = find_best_plan({ start_id: START_NODE_ID, end_id: END_NODE_ID, stops: optimizer_stops, leg_cost, keep_order, positions });
   if (!plan) {
     throw new HttpsError("not-found", "Couldn't find a drivable route between your start, stops and end.");
   }
@@ -280,7 +340,24 @@ async function plan_route_inner(
   stats.raw_total_seconds = plan.total_seconds;
   stats.raw_total_meters = plan.total_meters;
 
-  // Step 7b: time the winning route. Google's own matrix needs no second opinion.
+  // Step 7b: time the winning route, and look up gas prices, at the same time. Google's own matrix
+  // needs no second opinion. Neither ever fails the search.
+  const fuel_stations = new Map<string, BranchNode>();
+  for (const branch of all_branches) {
+    if (categories[branch.stop_index]?.id === "gas") {
+      fuel_stations.set(branch.place.id, branch);
+    }
+  }
+  const fuel_lookup = options.fuel_lookup ?? null;
+  const fuel_started = Promise.all(
+    [...fuel_stations.values()].map(async (branch): Promise<[string, FuelPrice[] | null]> => [
+      branch.place.id,
+      fuel_lookup
+        ? await fuel_lookup({ name: branch.place.name, address: branch.place.address, location: branch.place.location }).catch(() => null)
+        : null,
+    ]),
+  );
+
   let outcome: TimingOutcome | null = null;
   if (provider.provider_name !== "google") {
     if (options.route_timer) {
@@ -301,10 +378,12 @@ async function plan_route_inner(
   stats.timing_source = shown.source;
   stats.shown_total_seconds = shown.total.seconds;
   stats.shown_total_meters = shown.total.meters;
+  const fuel_by_place = new Map(await fuel_started);
 
   // Step 8 and 10: shape the response.
   const start_label = start.kind === "coords" ? "Your location" : (start_place as Place).name;
-  const end_label = end.kind === "place_id" ? end.label : (end_place as Place).name;
+  const end_label =
+    end.kind === "start" ? start_label : end.kind === "place_id" ? end.label : (end_place as Place).name;
   const branch_by_id = new Map(all_branches.map((branch) => [branch.id, branch]));
   const label_of = (node_id: string): string => {
     if (node_id === START_NODE_ID) {
@@ -325,44 +404,108 @@ async function plan_route_inner(
           address: (start_place as Place).address,
           place_id: start_point.google_place_id,
         };
-  const destination: MapsDestination =
-    end.kind === "place_id" && provider.has_google_place_ids
-      ? { address: end.label, place_id: end.place_id }
-      : { name: (end_place as Place).name, address: (end_place as Place).address, place_id: end_google_id };
-  const link_input: MapsLinkInput = {
-    origin,
-    destination,
-    waypoints: plan.branches.map((branch) => ({
-      name: branch.place.name,
-      address: branch.place.address,
-      place_id: google_id(provider, branch.place),
-    })),
+  let destination: MapsDestination;
+  if (end.kind === "start") {
+    destination =
+      start.kind === "coords"
+        ? { address: `${start.lat},${start.lng}`, place_id: null }
+        : { name: (start_place as Place).name, address: (start_place as Place).address, place_id: start_point.google_place_id };
+  } else if (end.kind === "place_id" && provider.has_google_place_ids) {
+    destination = { address: end.label, place_id: end.place_id };
+  } else {
+    destination = { name: (end_place as Place).name, address: (end_place as Place).address, place_id: end_google_id };
+  }
+
+  const build_view = (route_plan: OptimizerResult<BranchNode>, view_legs: LegCost[], source: TimingSource): RouteView => {
+    const link_input: MapsLinkInput = {
+      origin,
+      destination,
+      waypoints: route_plan.branches.map((branch) => ({
+        name: branch.place.name,
+        address: branch.place.address,
+        place_id: google_id(provider, branch.place),
+      })),
+    };
+    const times = stop_times(departure, view_legs, route_plan.branches.length);
+    const stops_in_order: StopInOrder[] = route_plan.branches.map((branch, order_index) => {
+      const time = times[order_index];
+      const hours = check_hours(
+        branch.place.opening_hours,
+        wall_clock(time.arrive_ms, departure.time_zone),
+        wall_clock(time.leave_ms, departure.time_zone),
+      );
+      return {
+        query: stops[branch.stop_index],
+        name: branch.place.name,
+        address: branch.place.address,
+        place_id: google_id(provider, branch.place),
+        position: positions[branch.stop_index],
+        locked: keep_order || positions[branch.stop_index] !== "any",
+        location: branch.place.location,
+        category_label: categories[branch.stop_index]?.label ?? null,
+        hours: hours.status === "unknown" ? null : hours,
+        fuel_prices: fuel_by_place.get(branch.place.id) ?? null,
+      };
+    });
+    const total = sum_legs(view_legs);
+    return {
+      total_minutes: round_minutes(total.seconds),
+      total_miles: round_miles(total.meters),
+      timing_source: source,
+      stops_in_order,
+      legs: route_plan.legs.map((leg, index) => ({
+        from_label: label_of(leg.from_id),
+        to_label: label_of(leg.to_id),
+        minutes: round_minutes(view_legs[index].seconds),
+        miles: round_miles(view_legs[index].meters),
+      })),
+      maps_url: build_maps_url(link_input),
+      apple_maps_url: SHOW_APPLE_MAPS_LINK ? build_apple_maps_url(link_input) : null,
+    };
   };
 
+  const fastest = build_view(plan, shown.legs, shown.source);
+
+  // Step 8b: for every stop, the same trip with its other branch, timed on the same scale.
+  const ratio = plan.total_seconds > 0 ? shown.total.seconds / plan.total_seconds : 1;
+  const alternatives: AlternativeRoute[] = [];
+  plan.branches.forEach((chosen) => {
+    for (const other of branch_nodes_per_stop[chosen.stop_index]) {
+      if (other.id === chosen.id) {
+        continue;
+      }
+      const alt_plan = find_best_plan({
+        start_id: START_NODE_ID,
+        end_id: END_NODE_ID,
+        stops: optimizer_stops.map((stop, index) => (index === chosen.stop_index ? { ...stop, branches: [other] } : stop)),
+        leg_cost,
+        keep_order,
+        positions,
+      });
+      if (!alt_plan) {
+        continue;
+      }
+      const route = build_view(alt_plan, scaled_legs(alt_plan.legs, ratio), "padded");
+      alternatives.push({
+        stop_query: stops[chosen.stop_index],
+        replaces_name: chosen.place.name,
+        name: other.place.name,
+        address: other.place.address,
+        delta_minutes: Math.round((sum_legs(scaled_legs(alt_plan.legs, ratio)).seconds - shown.total.seconds) / 60),
+        route,
+      });
+    }
+  });
+
   return {
-    total_minutes: round_minutes(shown.total.seconds),
-    total_miles: round_miles(shown.total.meters),
-    timing_source: shown.source,
-    stops_in_order: plan.branches.map((branch) => ({
-      query: stops[branch.stop_index],
-      name: branch.place.name,
-      address: branch.place.address,
-      place_id: google_id(provider, branch.place),
-      position: positions[branch.stop_index],
-      locked: keep_order || positions[branch.stop_index] !== "any",
-    })),
-    legs: plan.legs.map((leg, index) => ({
-      from_label: label_of(leg.from_id),
-      to_label: label_of(leg.to_id),
-      minutes: round_minutes(shown.legs[index].seconds),
-      miles: round_miles(shown.legs[index].meters),
-    })),
-    maps_url: build_maps_url(link_input),
-    apple_maps_url: SHOW_APPLE_MAPS_LINK ? build_apple_maps_url(link_input) : null,
+    ...fastest,
     provider: provider.provider_name,
     attribution: provider.attribution,
     // Saved homes keep this ID; Geoapify IDs are only used to recognise the home, never in links.
-    end_place_id: end.kind === "place_id" ? end.place_id : (end_place as Place).id,
+    end_place_id: end.kind === "place_id" ? end.place_id : end.kind === "start" ? "start" : (end_place as Place).id,
     end_label,
+    start_location,
+    end_location,
+    alternatives,
   };
 }

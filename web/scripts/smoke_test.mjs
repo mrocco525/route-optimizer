@@ -21,6 +21,7 @@ connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
 const functions = getFunctions(app, "us-central1");
 connectFunctionsEmulator(functions, "127.0.0.1", 5001);
 const find_best_route = httpsCallable(functions, "find_best_route", { timeout: 70_000 });
+const route_map = httpsCallable(functions, "route_map", { timeout: 30_000 });
 
 const START = { kind: "text", text: "2060 Crown Plaza Dr, Columbus, OH 43235" };
 const END = { kind: "text", text: "Thims Ct, Hilliard, OH" };
@@ -28,6 +29,18 @@ const RUNS = [
   { name: "a) Target + Whole Foods, any order", request: { start: START, end: END, stops: ["Target", "Whole Foods"], keep_order: false } },
   { name: "b) Whole Foods + Target, keep order", request: { start: START, end: END, stops: ["Whole Foods", "Target"], keep_order: true } },
   { name: "c) Kroger only", request: { start: START, end: END, stops: ["Kroger"], keep_order: false } },
+  {
+    name: "d) Round trip: kohls, then any gas station last, leaving now",
+    request: {
+      start: START,
+      end: { kind: "start" },
+      stops: ["kohls", "gas"],
+      stop_positions: ["any", "last"],
+      keep_order: false,
+      departure: { epoch_ms: Date.now(), time_zone: "America/New_York", dwell_minutes: 15 },
+    },
+    map: true,
+  },
 ];
 
 function check(condition, message, problems) {
@@ -58,6 +71,19 @@ function check_result(run, result) {
     check(result.apple_maps_url.startsWith("https://maps.apple.com/directions?"), "apple_maps_url has the wrong prefix", problems);
     check(result.apple_maps_url.length < MAX_MAPS_URL_LENGTH, "apple_maps_url is too long", problems);
   }
+  if (run.request.end.kind === "start") {
+    check(JSON.stringify(result.end_location) === JSON.stringify(result.start_location), "a round trip should end at the start", problems);
+    check(result.legs[result.legs.length - 1].to_label === result.legs[0].from_label, "the last leg should return to the start", problems);
+  }
+  if (run.request.stops.includes("gas")) {
+    const gas = result.stops_in_order.find((stop) => stop.query === "gas");
+    check(gas?.category_label === "Any gas station", "the gas stop should be labelled Any gas station", problems);
+    check(result.stops_in_order[result.stops_in_order.length - 1]?.query === "gas", "the gas stop should be last", problems);
+  }
+  check(Array.isArray(result.alternatives), "alternatives should be a list", problems);
+  for (const alternative of result.alternatives ?? []) {
+    check(alternative.route.stops_in_order.length === stop_count, "an alternative has the wrong number of stops", problems);
+  }
   if (run.request.keep_order) {
     check(
       result.stops_in_order.map((stop) => stop.query).join("|") === run.request.stops.join("|"),
@@ -84,6 +110,26 @@ for (const run of RUNS) {
     result.stops_in_order.forEach((stop, index) => console.log(`      ${index + 1}. ${stop.name}, ${stop.address}`));
     console.log(`      searches left: ${result.searches_left}`);
     console.log(`      maps_url (${result.maps_url.length} chars): ${result.maps_url}`);
+    result.stops_in_order.forEach((stop) => {
+      const extras = [stop.hours?.note, stop.fuel_prices?.map((fuel) => `${fuel.label} $${fuel.price}`).join(", ")].filter(Boolean);
+      if (extras.length > 0) {
+        console.log(`      ${stop.name}: ${extras.join(" | ")}`);
+      }
+    });
+    (result.alternatives ?? []).forEach((alt) => console.log(`      alternative: ${alt.name}, ${alt.address} (${alt.delta_minutes >= 0 ? "+" : ""}${alt.delta_minutes} min)`));
+    if (run.map) {
+      const points = [
+        { ...result.start_location, label: "S" },
+        ...result.stops_in_order.map((stop, index) => ({ ...stop.location, label: String(index + 1) })),
+        { ...result.end_location, label: "E" },
+      ];
+      const { data } = await route_map({ points });
+      const ok = typeof data.image === "string" && data.image.startsWith("data:image/");
+      if (!ok) {
+        problems.push("route_map returned no image");
+      }
+      console.log(`      map: ${ok ? `${Math.round(data.image.length / 1024)} KB image` : "none"}`);
+    }
     problems.forEach((problem) => console.log(`      ! ${problem}`));
   } catch (error) {
     failures += 1;

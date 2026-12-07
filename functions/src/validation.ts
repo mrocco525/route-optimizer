@@ -1,7 +1,8 @@
 // Input validation for find_best_route. Pure: no network or Firestore.
 
-import { MAX_PLACE_ID_LENGTH, MAX_STOPS_PER_SEARCH, MAX_STOP_LENGTH, MAX_TEXT_LENGTH } from "./config";
-import type { EndInput, LatLng, RouteRequest, StartInput, StopPosition } from "./types";
+import { MAX_DWELL_MINUTES, MAX_PLACE_ID_LENGTH, MAX_STOPS_PER_SEARCH, MAX_STOP_LENGTH, MAX_TEXT_LENGTH } from "./config";
+import type { MapPoint } from "./route_map";
+import type { Departure, EndInput, LatLng, RouteRequest, StartInput, StopPosition } from "./types";
 
 /** Thrown for bad input. index.ts turns it into an "invalid-argument" HttpsError. */
 export class ValidationError extends Error {
@@ -73,6 +74,9 @@ export function validate_end(value: unknown): EndInput {
   if (value.kind === "text") {
     return { kind: "text", text: validate_text(value.text, "an end address") };
   }
+  if (value.kind === "start") {
+    return { kind: "start" };
+  }
   if (value.kind === "place_id") {
     const place_id = typeof value.place_id === "string" ? value.place_id.trim() : "";
     if (place_id.length === 0 || place_id.length > MAX_PLACE_ID_LENGTH || !PLACE_ID_PATTERN.test(place_id)) {
@@ -130,6 +134,45 @@ export function validate_stop_positions(value: unknown, stop_count: number): Sto
   return positions;
 }
 
+/** A departure within two days either side of now, a real time zone and 0-180 minutes a stop. */
+export function validate_departure(value: unknown, now_ms: number = Date.now()): Departure | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const two_days = 2 * 24 * 60 * 60 * 1000;
+  if (
+    !is_record(value) ||
+    validate_number_in_range(value.epoch_ms, now_ms - two_days, now_ms + two_days) === null ||
+    typeof value.time_zone !== "string" ||
+    value.time_zone.length > 64 ||
+    validate_number_in_range(value.dwell_minutes, 0, MAX_DWELL_MINUTES) === null
+  ) {
+    throw new ValidationError("Check the leave time and the time at each stop.");
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value.time_zone });
+  } catch {
+    throw new ValidationError("Check the leave time and the time at each stop.");
+  }
+  return { epoch_ms: value.epoch_ms as number, time_zone: value.time_zone, dwell_minutes: Math.round(value.dwell_minutes as number) };
+}
+
+/** 2 to 5 points (start, up to 3 stops, end) for route_map, each labelled S, 1-3 or E. */
+export function validate_map_points(value: unknown): MapPoint[] {
+  const points = is_record(value) ? value.points : null;
+  if (!Array.isArray(points) || points.length < 2 || points.length > MAX_STOPS_PER_SEARCH + 2) {
+    throw new ValidationError("The map needs a start, an end and up to 3 stops.");
+  }
+  return points.map((point) => {
+    const { lat, lng } = validate_lat_lng(point);
+    const label = is_record(point) && typeof point.label === "string" ? point.label : "";
+    if (!/^(S|E|[1-9])$/.test(label)) {
+      throw new ValidationError("The map needs a start, an end and up to 3 stops.");
+    }
+    return { lat, lng, label };
+  });
+}
+
 export function validate_route_request(data: unknown): RouteRequest {
   if (!is_record(data)) {
     throw new ValidationError("Fill in a start, at least one stop and an end.");
@@ -141,5 +184,6 @@ export function validate_route_request(data: unknown): RouteRequest {
     throw new ValidationError("Keep my order must be on or off.");
   }
   const stop_positions = validate_stop_positions(data.stop_positions, stops.length);
-  return { start, end, stops, stop_positions, keep_order: data.keep_order === true };
+  const departure = validate_departure(data.departure);
+  return { start, end, stops, stop_positions, keep_order: data.keep_order === true, ...(departure ? { departure } : {}) };
 }

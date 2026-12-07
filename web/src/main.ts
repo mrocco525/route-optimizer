@@ -4,6 +4,7 @@ import "@fontsource-variable/overpass";
 import "./styles.css";
 import type { User } from "firebase/auth";
 import {
+  fetch_route_map,
   find_best_route,
   finish_redirect_sign_in,
   get_usage,
@@ -11,7 +12,9 @@ import {
   sign_in_with_google,
   sign_out_user,
   watch_auth_state,
+  type AlternativeRoute,
   type RouteRequest,
+  type RouteResult,
   type UsageSummary,
 } from "./firebase_client";
 import {
@@ -21,17 +24,33 @@ import {
   get_element,
   render_account,
   render_result,
+  render_saved_trips,
   render_stops,
   set_busy,
   SEARCH_STATUS_STEPS,
   show_message,
+  show_route_map,
   show_search_status,
 } from "./ui";
 import { accuracy_message, get_precise_fix, LocationFailure, type Fix } from "./location";
 import { clean_stop_positions, set_stop_position, type StopPosition } from "./stop_positions";
+import {
+  add_recent_stops,
+  clean_recent_stops,
+  clean_saved_trips,
+  default_trip_name,
+  remove_trip,
+  save_trip,
+  type SavedEnd,
+  type SavedTrip,
+} from "./saved_trips";
+import { suggest_stops } from "./store_suggestions";
+import { DEFAULT_DWELL_MINUTES, departure_ms, phone_time_zone, trip_times } from "./trip_times";
 
 const HOME_STORAGE_KEY = "route_optimizer_home";
 const PENDING_SEARCH_KEY = "route_optimizer_pending_search";
+const RECENT_STOPS_KEY = "route_optimizer_recent_stops";
+const SAVED_TRIPS_KEY = "route_optimizer_saved_trips";
 
 type Coords = Fix;
 
@@ -51,6 +70,10 @@ interface FormSnapshot {
   end_text: string;
   use_home: boolean;
   save_home: boolean;
+  round_trip: boolean;
+  leave: string;
+  leave_time: string;
+  dwell: string;
 }
 
 // ---- Elements ----
@@ -72,6 +95,14 @@ const home_choice = get_element<HTMLDivElement>("home_choice");
 const use_home_button = get_element<HTMLButtonElement>("use_home_button");
 const forget_home_button = get_element<HTMLButtonElement>("forget_home_button");
 const result_card = get_element<HTMLElement>("result_card");
+const saved_trips_box = get_element<HTMLElement>("saved_trips");
+const round_trip_button = get_element<HTMLButtonElement>("round_trip_button");
+const round_trip_text = get_element<HTMLParagraphElement>("round_trip_text");
+const end_field_row = get_element<HTMLDivElement>("end_field_row");
+const save_home_row = get_element<HTMLLabelElement>("save_home_row");
+const leave_select = get_element<HTMLSelectElement>("leave_select");
+const leave_time_input = get_element<HTMLInputElement>("leave_time_input");
+const dwell_select = get_element<HTMLSelectElement>("dwell_select");
 const sign_in_button = get_element<HTMLButtonElement>("sign_in_button");
 const message_sign_in_button = get_element<HTMLButtonElement>("message_sign_in_button");
 const sign_out_button = get_element<HTMLButtonElement>("sign_out_button");
@@ -89,7 +120,12 @@ let address_note: string | null = null;
 /** Bumped on every lookup so a slow, stale answer is ignored. */
 let address_lookup_id = 0;
 let use_home = false;
+let round_trip = false;
 let searching = false;
+/** The last search and how it was asked for, for swaps, saved trips and arrival times. */
+let last_search: { request: RouteRequest; result: RouteResult; end: SavedEnd } | null = null;
+/** Map images already drawn, by their points, so swapping back doesn't draw again. */
+const map_images = new Map<string, string | null>();
 
 // ---- Storage helpers (storage can be unavailable, e.g. private mode) ----
 
@@ -126,6 +162,14 @@ function load_home(): SavedHome | null {
   return home && typeof home.label === "string" && typeof home.place_id === "string" && home.place_id ? home : null;
 }
 
+function load_recent_stops(): string[] {
+  return clean_recent_stops(read_json<unknown>(local_storage, RECENT_STOPS_KEY));
+}
+
+function load_saved_trips(): SavedTrip[] {
+  return clean_saved_trips(read_json<unknown>(local_storage, SAVED_TRIPS_KEY));
+}
+
 // ---- Rendering ----
 
 function refresh_stops(focus_index?: number): void {
@@ -149,11 +193,67 @@ function refresh_stops(focus_index?: number): void {
       refresh_stops();
       document.getElementById(`stop_position_${index}`)?.focus();
     },
-  }, { positions: stop_positions, keep_order: keep_order_toggle.checked });
+  }, {
+    positions: stop_positions,
+    keep_order: keep_order_toggle.checked,
+    suggest: (typed) => suggest_stops(typed, load_recent_stops()),
+  });
   add_stop_button.hidden = stops.length >= MAX_STOPS;
   if (focus_index !== undefined) {
     document.getElementById(`stop_input_${focus_index}`)?.focus();
   }
+}
+
+function refresh_round_trip(): void {
+  round_trip_button.setAttribute("aria-pressed", String(round_trip));
+  round_trip_text.hidden = !round_trip;
+  end_field_row.hidden = round_trip;
+  save_home_row.hidden = round_trip;
+  end_input.disabled = round_trip;
+}
+
+function refresh_saved_trips(): void {
+  render_saved_trips(saved_trips_box, load_saved_trips(), {
+    on_load: (trip) => load_trip(trip),
+    on_remove: (trip) => {
+      write_json(local_storage, SAVED_TRIPS_KEY, remove_trip(load_saved_trips(), trip.name));
+      refresh_saved_trips();
+    },
+  });
+}
+
+/** Fills the planner from a saved trip. The start stays as it is. */
+function load_trip(trip: SavedTrip): void {
+  clear_message();
+  stops = [...trip.stops];
+  stop_positions = clean_stop_positions(trip.stop_positions, stops.length);
+  keep_order_toggle.checked = trip.keep_order;
+  round_trip = trip.end.kind === "start";
+  const home = load_home();
+  use_home = trip.end.kind === "home" && home !== null;
+  end_input.value = trip.end.kind === "text" ? trip.end.text : use_home && home ? home.label : end_input.value;
+  refresh_stops();
+  refresh_keep_order_hint();
+  refresh_round_trip();
+  refresh_home();
+}
+
+function refresh_leave(): void {
+  leave_time_input.hidden = leave_select.value !== "time";
+}
+
+/** The departure the form asks for: now, in N minutes, or at a picked time. */
+function chosen_departure_ms(now_ms: number): number {
+  if (leave_select.value === "time") {
+    return departure_ms(leave_time_input.value, now_ms);
+  }
+  const minutes = Number(leave_select.value);
+  return Number.isFinite(minutes) ? now_ms + minutes * 60_000 : now_ms;
+}
+
+function chosen_dwell_minutes(): number {
+  const minutes = Number(dwell_select.value);
+  return Number.isFinite(minutes) ? minutes : DEFAULT_DWELL_MINUTES;
 }
 
 function refresh_keep_order_hint(): void {
@@ -226,6 +326,10 @@ function snapshot_form(): FormSnapshot {
     end_text: end_input.value,
     use_home,
     save_home: save_home_checkbox.checked,
+    round_trip,
+    leave: leave_select.value,
+    leave_time: leave_time_input.value,
+    dwell: dwell_select.value,
   };
 }
 
@@ -238,6 +342,16 @@ function restore_form(snapshot: FormSnapshot): void {
   end_input.value = snapshot.end_text ?? "";
   use_home = Boolean(snapshot.use_home) && load_home() !== null;
   save_home_checkbox.checked = Boolean(snapshot.save_home);
+  round_trip = Boolean(snapshot.round_trip);
+  if (typeof snapshot.leave === "string" && [...leave_select.options].some((option) => option.value === snapshot.leave)) {
+    leave_select.value = snapshot.leave;
+  }
+  leave_time_input.value = typeof snapshot.leave_time === "string" ? snapshot.leave_time : "";
+  if (typeof snapshot.dwell === "string" && [...dwell_select.options].some((option) => option.value === snapshot.dwell)) {
+    dwell_select.value = snapshot.dwell;
+  }
+  refresh_round_trip();
+  refresh_leave();
   refresh_location();
   refresh_stops();
   refresh_keep_order_hint();
@@ -263,18 +377,118 @@ function build_request(): RouteRequest | null {
   }
   const home = load_home();
   const end_text = end_input.value.trim();
-  if (!(use_home && home) && !end_text) {
-    show_message("Add where you want to end up.");
+  if (!round_trip && !(use_home && home) && !end_text) {
+    show_message("Add where you want to end up, or tap “Back to start”.");
     end_input.focus();
+    return null;
+  }
+  if (leave_select.value === "time" && !leave_time_input.value) {
+    show_message("Pick a leave time, or choose “Now”.");
+    leave_time_input.focus();
     return null;
   }
   return {
     start: start_coords ? { kind: "coords", lat: start_coords.lat, lng: start_coords.lng } : { kind: "text", text: start_text },
-    end: use_home && home ? { kind: "place_id", place_id: home.place_id, label: home.label } : { kind: "text", text: end_text },
+    end: round_trip
+      ? { kind: "start" }
+      : use_home && home
+        ? { kind: "place_id", place_id: home.place_id, label: home.label }
+        : { kind: "text", text: end_text },
     stops: trimmed_stops,
     stop_positions: [...stop_positions],
     keep_order: keep_order_toggle.checked,
+    departure: { epoch_ms: chosen_departure_ms(Date.now()), time_zone: phone_time_zone(), dwell_minutes: chosen_dwell_minutes() },
   };
+}
+
+function saved_end_of(request: RouteRequest): SavedEnd {
+  if (request.end.kind === "start") {
+    return { kind: "start" };
+  }
+  return request.end.kind === "place_id" ? { kind: "home" } : { kind: "text", text: request.end.text };
+}
+
+/** The map's pins for a route: start, stops in order, end (the start again for a round trip). */
+function map_points(result: RouteResult, view: RouteResult | AlternativeRoute["route"]): { lat: number; lng: number; label: string }[] | null {
+  const stop_points = view.stops_in_order.map((stop, index) => (stop.location ? { ...stop.location, label: String(index + 1) } : null));
+  if (stop_points.some((point) => point === null)) {
+    return null;
+  }
+  const end = result.end_location;
+  return [
+    { ...result.start_location, label: "S" },
+    ...(stop_points as { lat: number; lng: number; label: string }[]),
+    ...(end ? [{ ...end, label: "E" }] : []),
+  ];
+}
+
+async function load_route_map(result: RouteResult, view: RouteResult | AlternativeRoute["route"]): Promise<void> {
+  const points = map_points(result, view);
+  if (!points) {
+    show_route_map(null);
+    return;
+  }
+  const key = JSON.stringify(points);
+  if (map_images.has(key)) {
+    show_route_map(map_images.get(key) ?? null);
+    return;
+  }
+  let image: string | null;
+  try {
+    image = await fetch_route_map(points);
+  } catch {
+    image = null;
+  }
+  map_images.set(key, image);
+  // Only if this view is still the one on screen.
+  if (document.getElementById("route_map_image")?.dataset.key === key) {
+    show_route_map(image);
+  }
+}
+
+/** Shows the fastest route, or the same trip with one stop's other branch swapped in. */
+function show_route(alternative: AlternativeRoute | null): void {
+  if (!last_search) {
+    return;
+  }
+  const { request, result } = last_search;
+  const view = alternative ? alternative.route : result;
+  const times = trip_times(
+    request.departure.epoch_ms,
+    view.legs.map((leg) => leg.minutes),
+    view.stops_in_order.length,
+    request.departure.dwell_minutes,
+  );
+  render_result(result_card, result, {
+    view,
+    alternative,
+    times,
+    round_trip: request.end.kind === "start",
+    now_ms: Date.now(),
+    default_trip_name: default_trip_name(request.stops),
+    on_swap: (chosen) => show_route(chosen),
+    on_back: () => show_route(null),
+    on_save_trip: (name) => {
+      write_json(
+        local_storage,
+        SAVED_TRIPS_KEY,
+        save_trip(load_saved_trips(), {
+          name,
+          stops: request.stops,
+          stop_positions: request.stop_positions,
+          keep_order: request.keep_order,
+          end: last_search?.end ?? { kind: "start" },
+        }),
+      );
+      refresh_saved_trips();
+    },
+  });
+  const points = map_points(result, view);
+  const image = document.getElementById("route_map_image");
+  if (image && points) {
+    image.dataset.key = JSON.stringify(points);
+  }
+  void load_route_map(result, view);
 }
 
 // ---- Search ----
@@ -297,7 +511,9 @@ async function run_search(): Promise<void> {
   );
   try {
     const result = await find_best_route(request);
-    render_result(result_card, result);
+    last_search = { request, result, end: saved_end_of(request) };
+    write_json(local_storage, RECENT_STOPS_KEY, add_recent_stops(load_recent_stops(), request.stops));
+    show_route(null);
     result_card.scrollIntoView({ behavior: "smooth", block: "start" });
     if (current_usage) {
       current_usage = {
@@ -399,6 +615,23 @@ add_stop_button.addEventListener("click", () => {
     stops.push("");
     stop_positions.push("any");
     refresh_stops(stops.length - 1);
+  }
+});
+
+round_trip_button.addEventListener("click", () => {
+  round_trip = !round_trip;
+  if (round_trip) {
+    use_home = false;
+    save_home_checkbox.checked = false;
+  }
+  refresh_round_trip();
+  refresh_home();
+});
+
+leave_select.addEventListener("change", () => {
+  refresh_leave();
+  if (leave_select.value === "time") {
+    leave_time_input.focus();
   }
 });
 
@@ -533,6 +766,9 @@ async function start_app(): Promise<void> {
   refresh_stops();
   refresh_keep_order_hint();
   refresh_home();
+  refresh_round_trip();
+  refresh_leave();
+  refresh_saved_trips();
   refresh_location();
   render_account({ state: "loading" });
   register_service_worker();

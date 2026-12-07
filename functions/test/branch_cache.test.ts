@@ -40,9 +40,9 @@ describe("normalize_store_name", () => {
 });
 
 describe("branch_cache_key version", () => {
-  it("starts with v2 so entries saved before the matching fix are ignored", () => {
-    expect(BRANCH_CACHE_KEY_VERSION).toBe("v2");
-    expect(branch_cache_key({ ...PARTS, store: "Kohl's" })).toBe("v2__geoapify__kohls__40.06_-83.11__15000");
+  it("starts with v3 so entries saved under older rules are ignored", () => {
+    expect(BRANCH_CACHE_KEY_VERSION).toBe("v3");
+    expect(branch_cache_key({ ...PARTS, store: "Kohl's" })).toBe("v3__geoapify__kohls__40.06_-83.11__15000");
   });
 
   it("does not read an old unversioned entry, like the empty one cached for kohls", async () => {
@@ -63,14 +63,14 @@ describe("branch_cache_key version", () => {
     const cache = create_firestore_branch_cache(fake_db);
     expect(await cache.get({ ...PARTS, store: "kohls" })).toBeNull();
     await cache.set({ ...PARTS, store: "Kohl's" }, [TARGET]);
-    expect([...docs.keys()]).toContain("v2__geoapify__kohls__40.06_-83.11__15000");
+    expect([...docs.keys()]).toContain("v3__geoapify__kohls__40.06_-83.11__15000");
     expect(await cache.get({ ...PARTS, store: "kohls" })).toHaveLength(1);
   });
 });
 
 describe("branch_cache_key", () => {
   it("combines provider, normalized store name, center to 2 decimals and radius", () => {
-    expect(branch_cache_key(PARTS)).toBe("v2__geoapify__whole_foods__40.06_-83.11__15000");
+    expect(branch_cache_key(PARTS)).toBe("v3__geoapify__whole_foods__40.06_-83.11__15000");
   });
 
   it("gives the same key for the same store typed differently nearby", () => {

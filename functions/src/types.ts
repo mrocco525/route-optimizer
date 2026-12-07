@@ -1,6 +1,8 @@
 // Shared types. No runtime code.
 
 import type { ProviderName } from "./config";
+import type { FuelPrice } from "./fuel_prices";
+import type { StopHours } from "./opening_hours_check";
 
 export interface LatLng {
   lat: number;
@@ -9,7 +11,19 @@ export interface LatLng {
 
 export type StartInput = { kind: "coords"; lat: number; lng: number } | { kind: "text"; text: string };
 
-export type EndInput = { kind: "text"; text: string } | { kind: "place_id"; place_id: string; label: string };
+/** "start": a round trip that ends where it began. */
+export type EndInput =
+  | { kind: "text"; text: string }
+  | { kind: "place_id"; place_id: string; label: string }
+  | { kind: "start" };
+
+/** When the trip starts and how long each stop takes, for opening hours. */
+export interface Departure {
+  epoch_ms: number;
+  /** IANA time zone of the shopper, e.g. "America/New_York". */
+  time_zone: string;
+  dwell_minutes: number;
+}
 
 /** Where a stop must fall in the route: anywhere, first or last. */
 export type StopPosition = "any" | "first" | "last";
@@ -21,6 +35,7 @@ export interface RouteRequest {
   /** Aligned with stops; missing means all "any". At most one "first" and one "last". keep_order overrides it. */
   stop_positions?: StopPosition[];
   keep_order: boolean;
+  departure?: Departure;
 }
 
 /** A place as returned by a map provider, reduced to what we use. `id` is provider-scoped. */
@@ -33,6 +48,8 @@ export interface Place {
   /** OpenStreetMap brand and brand:wikidata, when the provider returns them. Used only for matching. */
   brand?: string | null;
   brand_wikidata?: string | null;
+  /** OpenStreetMap opening_hours, when the provider returns it. */
+  opening_hours?: string | null;
 }
 
 export interface LegCost {
@@ -57,6 +74,37 @@ export interface StopInOrder {
   position: StopPosition;
   /** True when this stop's place in the order was fixed: a first/last lock, or keep_order. */
   locked: boolean;
+  location: LatLng | null;
+  /** "Any gas station" when the stop asked for a kind of place, else null. */
+  category_label: string | null;
+  /** Open, closing soon or closed at the estimated arrival; null when hours are unknown. */
+  hours: StopHours | null;
+  /** Gas prices for gas-station stops, or null. */
+  fuel_prices: FuelPrice[] | null;
+}
+
+/** One way of running the trip: the fastest, or one with another branch swapped in. */
+export interface RouteView {
+  total_minutes: number;
+  total_miles: number;
+  timing_source: TimingSource;
+  stops_in_order: StopInOrder[];
+  legs: RouteLeg[];
+  maps_url: string;
+  apple_maps_url: string | null;
+}
+
+/** The same trip with one stop's other branch, and how much longer it takes. */
+export interface AlternativeRoute {
+  /** The stop as typed. */
+  stop_query: string;
+  /** The branch it replaces in the fastest route. */
+  replaces_name: string;
+  name: string;
+  address: string;
+  /** Minutes more (or fewer) than the fastest route. */
+  delta_minutes: number;
+  route: RouteView;
 }
 
 /** One piece of attribution text; url makes it a link. */
@@ -68,19 +116,14 @@ export interface AttributionItem {
 /** "google": Google's drive times. "padded": Geoapify's times x GEOAPIFY_TIME_FACTOR, shown as "about". */
 export type TimingSource = "google" | "padded";
 
-export interface RouteResult {
-  total_minutes: number;
-  total_miles: number;
-  timing_source: TimingSource;
-  stops_in_order: StopInOrder[];
-  legs: RouteLeg[];
-  maps_url: string;
-  /** null when SHOW_APPLE_MAPS_LINK is off. */
-  apple_maps_url: string | null;
+export interface RouteResult extends RouteView {
   provider: ProviderName;
   attribution: AttributionItem[];
   end_place_id: string;
   end_label: string;
+  start_location: LatLng;
+  end_location: LatLng | null;
+  alternatives: AlternativeRoute[];
   searches_left: number | null;
   resets_on: string;
   free_searches_per_month: number;

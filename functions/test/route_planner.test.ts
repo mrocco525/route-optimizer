@@ -3,8 +3,9 @@ import { haversine_meters } from "../src/branch_selection";
 import { GEOAPIFY_MATRIX_BILLING, GOOGLE_MATRIX_BILLING, pair_key } from "../src/matrix_plan";
 import type { MapProvider, ProviderMatrixRequest, ProviderUsage } from "../src/providers/types";
 import { create_memory_branch_cache, type BranchCache } from "../src/branch_cache";
-import { plan_route, shown_times } from "../src/route_planner";
+import { plan_route, shown_times, stop_times } from "../src/route_planner";
 import type { RouteTimer, TimingPoint } from "../src/route_timing";
+import type { StopCategory } from "../src/stop_categories";
 import type { LatLng, LegCost, Place } from "../src/types";
 
 const PLACES: Record<string, Place> = {
@@ -46,6 +47,10 @@ function fake_provider(
     async find_branches(query: string) {
       searched.push(query);
       return { places: BRANCHES[query] ?? [], path: "category" as const };
+    },
+    async find_category(category: StopCategory) {
+      searched.push(`category:${category.id}`);
+      return { places: BRANCHES[`category:${category.id}`] ?? [], path: "category" as const };
     },
     async route_matrix(batch: ProviderMatrixRequest[]) {
       requests.push(...batch);
@@ -344,5 +349,133 @@ describe("plan_route stop locks", () => {
     const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, keep_order: true }, OPTIONS);
     expect(route.stops_in_order.map((stop) => stop.locked)).toEqual([true, true]);
     expect(route.stops_in_order.map((stop) => stop.position)).toEqual(["any", "any"]);
+  });
+});
+
+// ---- Round trips, "any" stops, gas prices, alternatives, opening hours ----
+
+describe("plan_route round trip", () => {
+  it("ends at the start without looking the end up", async () => {
+    const provider = fake_provider("geoapify");
+    const { route } = await plan_route(provider, { ...REQUEST, end: { kind: "start" } }, OPTIONS);
+    expect(provider.geocoded).toEqual(["2060 Crown Plaza Dr, Columbus, OH 43235"]);
+    expect(route.end_label).toBe(PLACES.start.name);
+    expect(route.end_location).toEqual(PLACES.start.location);
+    expect(route.legs[route.legs.length - 1].to_label).toBe(PLACES.start.name);
+    expect(new URL(route.maps_url).searchParams.get("destination")).toContain("2060 Crown Plaza Drive");
+    expect(route.end_place_id).toBe("start");
+  });
+
+  it("uses the GPS position as the destination for a round trip from my location", async () => {
+    const provider = fake_provider("geoapify");
+    const { route } = await plan_route(
+      provider,
+      { ...REQUEST, start: { kind: "coords", lat: 40.1, lng: -83.05 }, end: { kind: "start" } },
+      OPTIONS,
+    );
+    expect(provider.geocoded).toEqual([]);
+    expect(new URL(route.maps_url).searchParams.get("destination")).toBe("40.1,-83.05");
+    expect(route.end_label).toBe("Your location");
+  });
+});
+
+describe("plan_route any-kind stops and gas prices", () => {
+  const STATIONS: Place[] = [
+    { id: "p_gas1", name: "Speedway", address: "1 Fuel Rd, Columbus, OH", location: { lat: 40.08, lng: -83.08 }, business_status: null },
+    { id: "p_gas2", name: "Shell", address: "2 Fuel Rd, Hilliard, OH", location: { lat: 40.04, lng: -83.14 }, business_status: null },
+  ];
+
+  it("searches the category, labels the stop and attaches gas prices for both stations", async () => {
+    BRANCHES["category:gas"] = STATIONS;
+    const provider = fake_provider("geoapify");
+    const looked_up: string[] = [];
+    const fuel_lookup = async (station: { name: string }) => {
+      looked_up.push(station.name);
+      return [{ label: "Regular", price: station.name === "Speedway" ? 2.899 : 3.049, updated_at: null }];
+    };
+    const { route } = await plan_route(provider, { ...REQUEST, stops: ["gas", "Target"] }, { ...OPTIONS, fuel_lookup });
+    expect(provider.searched).toContain("category:gas");
+    const gas = route.stops_in_order.find((stop) => stop.query === "gas")!;
+    expect(gas.category_label).toBe("Any gas station");
+    expect(["Speedway", "Shell"]).toContain(gas.name);
+    expect(gas.fuel_prices?.[0].label).toBe("Regular");
+    expect(looked_up.sort()).toEqual(["Shell", "Speedway"]);
+    const alternative = route.alternatives.find((alt) => alt.stop_query === "gas")!;
+    expect(alternative.route.stops_in_order.find((stop) => stop.query === "gas")?.fuel_prices).not.toBeNull();
+  });
+
+  it("names the kind of place it couldn't find", async () => {
+    BRANCHES["category:car_wash"] = [];
+    await expect(plan_route(fake_provider("geoapify"), { ...REQUEST, stops: ["car wash"] }, OPTIONS)).rejects.toThrow(
+      "Couldn't find a car wash near your route.",
+    );
+  });
+
+  it("never fails the search when gas prices fail", async () => {
+    BRANCHES["category:gas"] = STATIONS;
+    const fuel_lookup = async () => {
+      throw new Error("Google down");
+    };
+    const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, stops: ["gas"] }, { ...OPTIONS, fuel_lookup });
+    expect(route.stops_in_order[0].fuel_prices).toBeNull();
+  });
+});
+
+describe("plan_route alternatives", () => {
+  it("offers the other Target branch with the extra minutes and a full route", async () => {
+    const { route } = await plan_route(fake_provider("geoapify"), REQUEST, OPTIONS);
+    const target = route.alternatives.filter((alt) => alt.stop_query === "Target");
+    expect(target).toHaveLength(1);
+    const alt = target[0];
+    const chosen = route.stops_in_order.find((stop) => stop.query === "Target")!;
+    expect(alt.replaces_name).toBe(chosen.name);
+    expect(alt.address).not.toBe(chosen.address);
+    expect(alt.route.stops_in_order.find((stop) => stop.query === "Target")?.address).toBe(alt.address);
+    expect(alt.route.timing_source).toBe("padded");
+    expect(alt.delta_minutes).toBeGreaterThanOrEqual(0);
+    expect(alt.route.maps_url).not.toBe(route.maps_url);
+    // One alternative per branch that wasn't chosen.
+    expect(route.alternatives.every((a) => route.stops_in_order.some((stop) => stop.name === a.replaces_name))).toBe(true);
+  });
+
+  it("keeps the locks in alternative routes", async () => {
+    const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, stop_positions: ["last", "any"] }, OPTIONS);
+    for (const alt of route.alternatives) {
+      expect(alt.route.stops_in_order[alt.route.stops_in_order.length - 1].query).toBe("Target");
+    }
+  });
+});
+
+describe("plan_route opening hours", () => {
+  it("flags a stop that is closed when you'd arrive, using the departure and time zone", async () => {
+    const saved = BRANCHES["Whole Foods"];
+    BRANCHES["Whole Foods"] = saved.map((place) => ({ ...place, opening_hours: "Mo-Su 08:00-21:00" }));
+    // 9:50 PM in Columbus on 2026-12-07 (UTC-5).
+    const departure = { epoch_ms: Date.UTC(2026, 11, 8, 2, 50), time_zone: "America/New_York", dwell_minutes: 15 };
+    const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, departure }, OPTIONS);
+    const whole_foods = route.stops_in_order.find((stop) => stop.query === "Whole Foods")!;
+    expect(whole_foods.hours).toEqual({ status: "closed", note: "Closed when you arrive (opens 8 AM tomorrow)" });
+    const target = route.stops_in_order.find((stop) => stop.query === "Target")!;
+    expect(target.hours).toBeNull();
+    BRANCHES["Whole Foods"] = saved;
+  });
+
+  it("says when a stop is open until", async () => {
+    const saved = BRANCHES["Whole Foods"];
+    BRANCHES["Whole Foods"] = saved.map((place) => ({ ...place, opening_hours: "Mo-Su 08:00-21:00" }));
+    const departure = { epoch_ms: Date.UTC(2026, 11, 7, 15, 0), time_zone: "America/New_York", dwell_minutes: 15 };
+    const { route } = await plan_route(fake_provider("geoapify"), { ...REQUEST, departure }, OPTIONS);
+    expect(route.stops_in_order.find((stop) => stop.query === "Whole Foods")?.hours).toEqual({ status: "open", note: "Open until 9 PM" });
+    BRANCHES["Whole Foods"] = saved;
+  });
+});
+
+describe("stop_times", () => {
+  it("adds each leg, then the time at the stop", () => {
+    const times = stop_times({ epoch_ms: 0, time_zone: "UTC", dwell_minutes: 10 }, [{ seconds: 600, meters: 0 }, { seconds: 300, meters: 0 }, { seconds: 60, meters: 0 }], 2);
+    expect(times).toEqual([
+      { arrive_ms: 600_000, leave_ms: 1_200_000 },
+      { arrive_ms: 1_500_000, leave_ms: 2_100_000 },
+    ]);
   });
 });

@@ -952,6 +952,322 @@ select {
   overflow-wrap: anywhere;
 }
 
+/* ---- Autofill ---- */
+
+.combo {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.suggestions {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 300px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--rule);
+}
+
+.suggestion {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: var(--tap);
+  padding: 10px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.suggestion[aria-selected="true"],
+.suggestion:hover {
+  background: var(--route_soft);
+}
+
+.suggestion_label {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.suggestion_hint {
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.suggestion_category .suggestion_label {
+  color: var(--route);
+}
+
+@media (max-width: 379px) {
+  .stop_row .combo {
+    flex-basis: 100%;
+  }
+}
+
+/* ---- Saved trips ---- */
+
+.saved_trips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.saved_trips_title {
+  margin: 0 4px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.saved_trip_list {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 4px;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.saved_trip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 1px 0 var(--rule);
+}
+
+.saved_trip_load {
+  min-height: var(--tap);
+  max-width: 220px;
+  padding: 0 4px 0 16px;
+  border: 0;
+  background: none;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.saved_trip_remove {
+  border-radius: 999px;
+}
+
+/* ---- Round trip and trip settings ---- */
+
+.round_trip_text {
+  margin: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--route_soft);
+  color: var(--route);
+  font-weight: 700;
+}
+
+.small_chip {
+  min-height: var(--tap);
+  padding: 0 12px;
+  font-size: 0.9rem;
+}
+
+.end_options {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  column-gap: 12px;
+}
+
+.end_options .link_button {
+  margin-left: auto;
+}
+
+.trip_settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 0 6px;
+  border-top: 1px solid var(--rule);
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting_label {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.setting_select {
+  min-height: var(--tap);
+  padding: 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.leave_time {
+  min-width: 120px;
+}
+
+/* ---- Result extras ---- */
+
+.result_finish {
+  margin: -8px 0 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.result_map {
+  position: relative;
+  margin: 0 calc(var(--gutter) * -1) 16px;
+  aspect-ratio: 2 / 1;
+  background: var(--field);
+  overflow: hidden;
+}
+
+/* Until the image arrives. */
+.result_map:not(.loaded)::after {
+  content: "Drawing the map…";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.result_map_image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.result_point_time {
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.result_stop_meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 0.9rem;
+}
+
+.result_stop_arrive {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.result_stop_hours {
+  color: var(--muted);
+}
+
+.hours_closes_soon {
+  color: var(--marking);
+  font-weight: 700;
+}
+
+.hours_closed {
+  color: var(--error_text);
+  font-weight: 700;
+}
+
+.result_stop_fuel {
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.swap_button {
+  align-self: flex-start;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: var(--tap);
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 0 12px;
+  border: 1px dashed var(--rule);
+  border-radius: 12px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.swap_label {
+  font-size: 0.9rem;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.swap_delta {
+  flex: none;
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.swap_banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  margin: 0 0 12px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: var(--marking_soft);
+  font-size: 0.9rem;
+}
+
+.save_trip {
+  display: flex;
+  flex-direction: column;
+}
+
+.save_trip > .secondary_button {
+  flex: none;
+}
+
+.save_trip_form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.save_trip_confirm {
+  width: auto;
+  min-height: 48px;
+  padding: 0 18px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

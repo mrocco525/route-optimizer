@@ -46,7 +46,15 @@ if (USING_EMULATORS) {
 // ---- Types shared with the functions ----
 
 export type StartInput = { kind: "coords"; lat: number; lng: number } | { kind: "text"; text: string };
-export type EndInput = { kind: "text"; text: string } | { kind: "place_id"; place_id: string; label: string };
+/** "start": a round trip that ends where it began. */
+export type EndInput = { kind: "text"; text: string } | { kind: "place_id"; place_id: string; label: string } | { kind: "start" };
+
+/** When the trip starts and how long each stop takes, for opening hours. */
+export interface Departure {
+  epoch_ms: number;
+  time_zone: string;
+  dwell_minutes: number;
+}
 
 export interface RouteRequest {
   start: StartInput;
@@ -55,6 +63,7 @@ export interface RouteRequest {
   /** Aligned with stops: Any, First or Last. At most one First and one Last. */
   stop_positions: StopPosition[];
   keep_order: boolean;
+  departure: Departure;
 }
 
 export type ProviderName = "google" | "geoapify";
@@ -68,26 +77,65 @@ export interface AttributionItem {
 /** "google": Google's drive times. "padded": estimated from Geoapify, shown as "about". */
 export type TimingSource = "google" | "padded";
 
-export interface RouteResult {
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export interface FuelPrice {
+  label: string;
+  price: number;
+  updated_at: string | null;
+}
+
+export interface StopHours {
+  status: "open" | "closes_soon" | "closed";
+  note: string;
+}
+
+export interface StopInOrder {
+  query: string;
+  name: string;
+  address: string;
+  place_id: string | null;
+  position: StopPosition;
+  /** A First/Last lock, or keep_order. */
+  locked: boolean;
+  location: LatLng | null;
+  /** "Any gas station" for a kind-of-place stop. */
+  category_label: string | null;
+  hours: StopHours | null;
+  fuel_prices: FuelPrice[] | null;
+}
+
+/** One way of running the trip: the fastest, or one with another branch swapped in. */
+export interface RouteView {
   total_minutes: number;
   total_miles: number;
   timing_source: TimingSource;
-  stops_in_order: {
-    query: string;
-    name: string;
-    address: string;
-    place_id: string | null;
-    position: StopPosition;
-    /** A First/Last lock, or keep_order. */
-    locked: boolean;
-  }[];
+  stops_in_order: StopInOrder[];
   legs: { from_label: string; to_label: string; minutes: number; miles: number }[];
   maps_url: string;
   apple_maps_url: string | null;
+}
+
+export interface AlternativeRoute {
+  stop_query: string;
+  replaces_name: string;
+  name: string;
+  address: string;
+  delta_minutes: number;
+  route: RouteView;
+}
+
+export interface RouteResult extends RouteView {
   provider: ProviderName;
   attribution: AttributionItem[];
   end_place_id: string;
   end_label: string;
+  start_location: LatLng;
+  end_location: LatLng | null;
+  alternatives: AlternativeRoute[];
   searches_left: number | null;
   resets_on: string;
   free_searches_per_month: number;
@@ -186,4 +234,16 @@ export async function get_usage(): Promise<UsageSummary> {
 export async function reverse_geocode_location(lat: number, lng: number): Promise<string | null> {
   const result = await reverse_geocode_callable({ lat, lng });
   return result.data.address;
+}
+
+const route_map_callable = httpsCallable<{ points: { lat: number; lng: number; label: string }[] }, { image: string | null }>(
+  functions,
+  "route_map",
+  { timeout: 30_000 },
+);
+
+/** A map image of the route as a data URL, or null when today's map allowance is used up. */
+export async function fetch_route_map(points: { lat: number; lng: number; label: string }[]): Promise<string | null> {
+  const result = await route_map_callable({ points });
+  return result.data.image;
 }

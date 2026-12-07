@@ -2,6 +2,7 @@
 
 import type { ProviderName } from "../config";
 import type { MatrixBillingRule } from "../matrix_plan";
+import type { StopCategory } from "../stop_categories";
 import type { AttributionItem, LatLng, LegCost, Place } from "../types";
 
 /** A matrix origin or destination. Google routes to google_place_id when set, else to location. */
@@ -53,6 +54,9 @@ export interface MapProvider {
 
   /** Candidate branches for a store name inside a circle. Ranking by detour happens in branch_selection.ts. */
   find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult>;
+
+  /** Places of a kind ("Any gas station") inside a circle, whatever their name. */
+  find_category(category: StopCategory, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult>;
 
   /**
    * Runs the requests and returns drive costs keyed by pair_key(from_id, to_id).

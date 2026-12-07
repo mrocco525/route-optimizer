@@ -11,12 +11,17 @@ import {
   DEFAULT_GOOGLE_TIMING,
   DEFAULT_GOOGLE_TIMING_DAILY_CAP,
   DEFAULT_MAP_PROVIDER,
+  GAS_PRICE_DAILY_CAP,
   GOOGLE_SIGN_IN_PROVIDER,
+  MAP_DAILY_CAP,
   REGION,
+  SHOW_GAS_PRICES,
   REVERSE_GEOCODE_DAILY_CAP,
   type ProviderName,
 } from "./config";
+import { create_fuel_price_lookup } from "./fuel_prices";
 import { MapApiError } from "./map_api_error";
+import { render_route_map } from "./route_map";
 import { create_provider, free_searches_for, parse_provider_name } from "./providers/select_provider";
 import type { MapProvider } from "./providers/types";
 import { reverse_geocode, type ReverseGeocodeResult } from "./reverse_geocode";
@@ -30,7 +35,7 @@ import {
   refund_search,
   reserve_search,
 } from "./usage_limits";
-import { validate_lat_lng, validate_route_request, ValidationError } from "./validation";
+import { validate_lat_lng, validate_map_points, validate_route_request, ValidationError } from "./validation";
 
 initializeApp();
 
@@ -128,9 +133,14 @@ export const find_best_route = onCall(
         { enabled: GOOGLE_TIMING.value(), api_key: GOOGLE_MAPS_API_KEY.value() },
         create_firestore_timing_counter(db, GOOGLE_TIMING_DAILY_CAP.value()),
       );
+      const fuel_lookup = create_fuel_price_lookup(
+        { enabled: SHOW_GAS_PRICES, api_key: GOOGLE_MAPS_API_KEY.value() },
+        create_firestore_daily_counter(db, "fuel_price_calls", GAS_PRICE_DAILY_CAP),
+      );
       const { route } = await plan_route(provider, route_request, {
         branch_cache: create_firestore_branch_cache(db),
         route_timer,
+        fuel_lookup,
         time_factor: parse_time_factor(GEOAPIFY_TIME_FACTOR.value()),
         stats,
       });
@@ -228,6 +238,47 @@ export const reverse_geocode_location = onCall(
       logger.error("Unexpected error in reverse_geocode_location", {
         error: error instanceof Error ? error.stack : String(error),
       });
+      throw new HttpsError("internal", "Something went wrong. Please try again.");
+    }
+  },
+);
+
+/**
+ * A small map of the route for the result card, as a data URL. Geoapify Routing and Static Maps
+ * through the server so the key never reaches the browser. Not counted as a search; capped per
+ * UTC day for the whole app (MAP_DAILY_CAP). Past the cap it returns no image.
+ */
+export const route_map = onCall(
+  {
+    region: REGION,
+    secrets: [GEOAPIFY_API_KEY],
+    timeoutSeconds: 30,
+    memory: "256MiB",
+    maxInstances: 10,
+  },
+  async (request): Promise<{ image: string | null }> => {
+    require_google_user(request);
+    let points;
+    try {
+      points = validate_map_points(request.data);
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        throw new HttpsError("invalid-argument", error.message);
+      }
+      throw error;
+    }
+    const allowed = await create_firestore_daily_counter(getFirestore(), "map_calls", MAP_DAILY_CAP).reserve();
+    if (!allowed) {
+      return { image: null };
+    }
+    try {
+      return { image: await render_route_map(GEOAPIFY_API_KEY.value(), points) };
+    } catch (error) {
+      if (error instanceof MapApiError) {
+        logger.error("Route map failed", { error: error.message });
+        throw new HttpsError("unavailable", "Couldn't draw the map.");
+      }
+      logger.error("Unexpected error in route_map", { error: error instanceof Error ? error.stack : String(error) });
       throw new HttpsError("internal", "Something went wrong. Please try again.");
     }
   },

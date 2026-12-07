@@ -226,3 +226,26 @@ describe("reverse_geocode_location", () => {
     expect(daily.get("reverse_geocode_calls")).toBe(1);
   });
 });
+
+describe("route_map", () => {
+  const POINTS = { points: [{ lat: 40.095, lng: -83.061, label: "S" }, { lat: 40.033, lng: -83.159, label: "E" }] };
+
+  it("needs Google sign-in", async () => {
+    await expect_https_error(call(index.route_map, POINTS, undefined), "unauthenticated");
+  });
+
+  it("returns a map image and counts it, without using a search", async () => {
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/routing") {
+        return json({ features: [{ geometry: { type: "LineString", coordinates: [[-83.061, 40.095], [-83.159, 40.033]] } }] });
+      }
+      return new Response(new Uint8Array([255, 216, 255]), { headers: { "Content-Type": "image/jpeg" } });
+    });
+    const result = await call<{ image: string | null }>(index.route_map, POINTS, google_user("map_user"));
+    expect(result.image).toBe("data:image/jpeg;base64,/9j/");
+    expect(await usage_count("map_user")).toBe(0);
+    const daily = await getFirestore().doc(`usage_daily/${day_key(new Date())}`).get();
+    expect(daily.get("map_calls")).toBe(1);
+  });
+});

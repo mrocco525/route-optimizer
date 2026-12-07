@@ -4,6 +4,7 @@ import { resolve_place, search_stop_branches } from "../google_places";
 import { compute_route_matrix, type MatrixWaypoint } from "../google_routes";
 import { GOOGLE_MATRIX_BILLING, pair_key } from "../matrix_plan";
 import { matrix_key } from "../matrix_parsing";
+import type { StopCategory } from "../stop_categories";
 import type { LatLng, LegCost, Place } from "../types";
 import type { BranchSearchResult, MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
 
@@ -59,6 +60,12 @@ export function create_google_provider(api_key: string): MapProvider {
     async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult> {
       counts.place_search_requests += 1;
       const places = await search_stop_branches(api_key, query, limit, { center, radius_meters: radius_m });
+      return { places, path: "text_search" };
+    },
+
+    async find_category(category: StopCategory, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult> {
+      counts.place_search_requests += 1;
+      const places = await search_stop_branches(api_key, category.google_query, limit, { center, radius_meters: radius_m });
       return { places, path: "text_search" };
     },
 
