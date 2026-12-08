@@ -49,6 +49,11 @@ export interface Place {
   brand_wikidata?: string | null;
   /** OpenStreetMap opening_hours, when the provider returns it. */
   opening_hours?: string | null;
+  /**
+   * "google" when a Geoapify search's branch came from the Google Places fallback: `id` is then a
+   * Google place ID. Absent for the active provider's own places.
+   */
+  source?: "google";
 }
 
 export interface LegCost {
@@ -78,6 +83,11 @@ export interface StopInOrder {
   category_label: string | null;
   /** Open, closing soon or closed at the estimated arrival; null when hours are unknown. */
   hours: StopHours | null;
+  /**
+   * Miles from the search center to the nearest branch found for this stop, when that is more than
+   * FAR_BRANCH_NOTE_MILES ("Closest we found is 7.9 mi away"); otherwise null.
+   */
+  far_nearest_miles: number | null;
 }
 
 /** One way of running the trip: the fastest, or one with another branch swapped in. */

@@ -849,6 +849,12 @@ select {
   font-style: italic;
 }
 
+/* The nearest branch found is more than 5 miles from the route's center. */
+.result_stop_far {
+  color: var(--marking);
+  font-size: 0.8rem;
+}
+
 /* A drive between two places: the time sits on the line. */
 .result_leg {
   display: flex;

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { filter_by_name, match_name, match_place, store_key } from "../src/providers/name_matching";
-import { brand_wikidata_for, canonical_store_name, find_store_alias, STORE_ALIASES } from "../src/store_aliases";
+import {
+  brand_wikidata_for,
+  canonical_store_name,
+  exact_store_names,
+  find_store_alias,
+  search_store_names,
+  STORE_ALIASES,
+  store_matcher,
+} from "../src/store_aliases";
 
 describe("store_key: punctuation, accents, case and spacing are ignored", () => {
   it.each([
@@ -119,5 +127,56 @@ describe("brand-field matching", () => {
     ];
     expect(filter_by_name(places, "Kohl's", "Q967265").map((p) => p.name)).toEqual(["Kohls Store 22", "Unnamed"]);
     expect(filter_by_name([places[0], places[3]], "kohls").map((p) => p.name)).toEqual(["Kohl's Optical"]);
+  });
+});
+
+describe("7 Brew alias (docs/diagnosis_7brew.md)", () => {
+  it.each(["7 Brew", "7-Brew", "7 Brew Coffee", "7Brew", "7 brew", "7-brew coffee"])("%s is searched as 7 Brew", (typed) => {
+    expect(canonical_store_name(typed)).toBe("7 Brew");
+    expect(brand_wikidata_for(typed)).toBe("Q131838275");
+  });
+
+  it("sends every spelling Geoapify's literal name filter needs", () => {
+    expect(search_store_names("7 brew coffee")).toEqual(["7 Brew", "7-Brew", "7Brew"]);
+    expect(search_store_names("tj maxx")).toEqual(["T.J. Maxx", "TJ Maxx"]);
+    expect(search_store_names("Kohls")).toEqual(["Kohl's"]);
+    expect(search_store_names(" Corner Shop ")).toEqual(["Corner Shop"]);
+  });
+
+  it("keeps '7 Brew Coffee' next to an exact '7-Brew' instead of dropping it as a whole-word match", () => {
+    const places = [
+      { id: "polaris", name: "7-Brew" },
+      { id: "high", name: "7 Brew Coffee" },
+      { id: "cemetery", name: "7 BREW COFFEE" },
+      { id: "other", name: "Brew Brothers" },
+    ];
+    const { query, wikidata, exact_names } = store_matcher("7 Brew");
+    expect(filter_by_name(places, query, wikidata, exact_names).map((p) => p.id)).toEqual(["polaris", "high", "cemetery"]);
+    // Without the alias spellings, the old rule dropped "7 Brew Coffee".
+    expect(filter_by_name(places, "7 Brew").map((p) => p.id)).toEqual(["polaris"]);
+  });
+
+  it("matches a 7 Brew by brand:wikidata whatever its name", () => {
+    expect(match_place({ name: "Drive-thru coffee", brand_wikidata: "Q131838275" }, "7 Brew", brand_wikidata_for("7 Brew"))).toBe("exact");
+  });
+
+  it("treats every alias spelling as exact for other chains too", () => {
+    const { query, wikidata, exact_names } = store_matcher("Walmart");
+    const places = [
+      { id: "w1", name: "Walmart" },
+      { id: "w2", name: "Walmart Supercenter" },
+    ];
+    expect(filter_by_name(places, query, wikidata, exact_names).map((p) => p.id)).toEqual(["w1", "w2"]);
+    expect(exact_store_names("cvs pharmacy")).toEqual(["CVS", "cvs pharmacy"]);
+    expect(exact_store_names("Corner Shop")).toEqual(["Corner Shop"]);
+  });
+
+  it("gives each typed spelling one chain", () => {
+    const keys = STORE_ALIASES.flatMap((alias) => [...new Set([alias.canonical, ...alias.typed].map(store_key))].map((key) => [key, alias.canonical]));
+    const owners = new Map<string, string>();
+    for (const [key, canonical] of keys) {
+      expect(owners.get(key) ?? canonical).toBe(canonical);
+      owners.set(key, canonical);
+    }
   });
 });

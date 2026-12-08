@@ -108,7 +108,7 @@ export const COMPUTE_ROUTES_FIELD_MASK = "routes.duration,routes.distanceMeters,
 
 // ---- Branch cache (Firestore branch_cache) ----
 
-/** Found branches are reused for this long. */
+/** Found branches are reused for this long. A stop whose Google fallback was skipped uses EMPTY_BRANCH_CACHE_DAYS. */
 export const BRANCH_CACHE_DAYS = 30;
 /** "No branch nearby" is reused for only this long. */
 export const EMPTY_BRANCH_CACHE_DAYS = 1;
@@ -179,6 +179,15 @@ export const GEOAPIFY_BRANCH_CATEGORIES = [
 ].join(",");
 
 /**
+ * Searched in step 1 next to GEOAPIFY_BRANCH_CATEGORIES, as its own request in parallel. Coffee and
+ * fast-food chains (7 Brew, Chick-fil-A, McDonald's) are cafes and fast food in OpenStreetMap,
+ * never commercial.*. A separate request because on 2026-12-08 Geoapify returned no cafes at all
+ * once they were added to the 16 store categories (8 store categories plus catering.cafe already
+ * found nothing; 4 still worked). See docs/diagnosis_7brew.md.
+ */
+export const GEOAPIFY_CATERING_CATEGORIES = ["catering.cafe", "catering.fast_food"].join(",");
+
+/**
  * Last-resort place search when the specific categories and the geocoding retry both find
  * nothing. Some stores (the Plain City Costco on 2026-12-06) only match the parent category.
  * It took Geoapify 9-20 s, so it gets its own timeout, well inside the 60 s function timeout.
@@ -200,3 +209,26 @@ export const PREMIUM_PLAN = "premium";
 export const FREE_PLAN = "free";
 
 export const GOOGLE_SIGN_IN_PROVIDER = "google.com";
+
+// ---- Google Places fallback for thin Geoapify coverage ----
+//
+// OpenStreetMap misses many branches of newer chains (2 of 7 nearby 7 Brews on 2026-12-08, see
+// docs/diagnosis_7brew.md). When Geoapify finds fewer than FALLBACK_MIN_BRANCHES matching branches
+// inside the search circle for a named stop, or its nearest one is more than FAR_BRANCH_NOTE_MILES
+// from the search center, one Places Text Search fills in the rest.
+
+/** A named stop with fewer matching branches than this inside the search circle gets one Google search. */
+export const FALLBACK_MIN_BRANCHES = 2;
+/** Results asked for in the fallback Text Search (billed per request, not per result). */
+export const FALLBACK_PAGE_SIZE = PLACES_PAGE_SIZE;
+/** Branches from the two providers closer than this are one branch; the Geoapify copy is kept. */
+export const FALLBACK_SAME_BRANCH_METERS = 100;
+/** Default for the GOOGLE_PLACES_FALLBACK_PER_DAY param: fallback searches per UTC day for the whole app. */
+export const DEFAULT_GOOGLE_PLACES_FALLBACK_PER_DAY = 100;
+
+/**
+ * A named stop whose nearest Geoapify branch is farther than this from the search center gets the
+ * Google fallback; if the nearest branch is still this far after it, the stop gets a note. On
+ * 2026-12-08 Geoapify had two 7 Brews (7.0 and 7.9 mi) while Google had one 1.5 mi away.
+ */
+export const FAR_BRANCH_NOTE_MILES = 5;

@@ -4,6 +4,10 @@
 // expires_at, created_at }. Found branches are kept BRANCH_CACHE_DAYS, "none nearby" only
 // EMPTY_BRANCH_CACHE_DAYS. Entries past expires_at are ignored (an optional Firestore TTL policy
 // on expires_at deletes them). Only the Cloud Function reads and writes this collection.
+//
+// Branches from the Google Places fallback (source "google") are stored only as Google allows:
+// the place ID (no time limit) and coordinates (at most 30 days). Their name is the store name we
+// searched for and their address comes from Geoapify reverse geocoding (route_planner.ts).
 
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { BRANCH_CACHE_CENTER_DECIMALS, BRANCH_CACHE_DAYS, EMPTY_BRANCH_CACHE_DAYS, type ProviderName } from "./config";
@@ -20,6 +24,8 @@ export interface CachedBranch {
   provider_id: string;
   /** OpenStreetMap opening_hours, when known (v3 and later). */
   opening_hours?: string | null;
+  /** "google" when provider_id is a Google place ID from the Places fallback (v4 and later). */
+  source?: "google";
 }
 
 export interface BranchCacheKeyParts {
@@ -32,7 +38,8 @@ export interface BranchCacheKeyParts {
 export interface BranchCache {
   /** The cached branches, or null when there is no fresh entry. An empty array is a cached "none nearby". */
   get(parts: BranchCacheKeyParts): Promise<Place[] | null>;
-  set(parts: BranchCacheKeyParts, places: Place[]): Promise<void>;
+  /** `short` keeps the entry only EMPTY_BRANCH_CACHE_DAYS: a thin result the Google fallback skipped. */
+  set(parts: BranchCacheKeyParts, places: Place[], options?: { short?: boolean }): Promise<void>;
 }
 
 /** Lowercase, punctuation and extra spaces removed: "Trader Joe's " and "trader joes" are the same store. */
@@ -42,9 +49,11 @@ export function normalize_store_name(store: string): string {
 
 /**
  * Bumped when what's cached changes, so older entries are never read again: v2 dropped results
- * saved before store_aliases.ts (like the empty one for "kohls"), v3 added opening hours.
+ * saved before store_aliases.ts (like the empty one for "kohls"), v3 added opening hours, v4 added
+ * cafe and fast-food categories, alias spellings and the Google fallback (and drops the far-only
+ * "7 Brew" entry of 2026-12-08, docs/diagnosis_7brew.md).
  */
-export const BRANCH_CACHE_KEY_VERSION = "v3";
+export const BRANCH_CACHE_KEY_VERSION = "v4";
 
 /** A Firestore-safe document ID: version, provider, store name, center rounded to 2 decimals, radius. */
 export function branch_cache_key(parts: BranchCacheKeyParts): string {
@@ -54,9 +63,9 @@ export function branch_cache_key(parts: BranchCacheKeyParts): string {
   return `${BRANCH_CACHE_KEY_VERSION}__${parts.provider}__${store}__${lat}_${lng}__${Math.round(parts.radius_m)}`;
 }
 
-/** 30 days out for found branches, 1 day out for an empty result. */
-export function cache_expires_at(places: Place[], now: Date): Date {
-  const days = places.length > 0 ? BRANCH_CACHE_DAYS : EMPTY_BRANCH_CACHE_DAYS;
+/** 30 days out for found branches, 1 day out for an empty or `short` result. */
+export function cache_expires_at(places: Place[], now: Date, short: boolean = false): Date {
+  const days = places.length > 0 && !short ? BRANCH_CACHE_DAYS : EMPTY_BRANCH_CACHE_DAYS;
   return new Date(now.getTime() + days * DAY_MS);
 }
 
@@ -76,6 +85,7 @@ export function to_cached_branches(places: Place[]): CachedBranch[] {
             lon: place.location.lng,
             provider_id: place.id,
             ...(place.opening_hours ? { opening_hours: place.opening_hours } : {}),
+            ...(place.source ? { source: place.source } : {}),
           },
         ]
       : [],
@@ -106,6 +116,7 @@ export function from_cached_branches(value: unknown): Place[] | null {
         location: { lat: branch.lat, lng: branch.lon },
         business_status: null,
         ...(typeof branch.opening_hours === "string" && branch.opening_hours ? { opening_hours: branch.opening_hours } : {}),
+        ...(branch.source === "google" ? { source: "google" as const } : {}),
       },
     ];
   });
@@ -129,7 +140,7 @@ export function create_firestore_branch_cache(db: Firestore, now: () => Date = (
       }
       return from_cached_branches(snapshot.get("branches"));
     },
-    async set(parts, places) {
+    async set(parts, places, options) {
       await collection.doc(branch_cache_key(parts)).set({
         provider: parts.provider,
         store: normalize_store_name(parts.store),
@@ -137,7 +148,7 @@ export function create_firestore_branch_cache(db: Firestore, now: () => Date = (
         center_lng: parts.center.lng,
         radius_m: Math.round(parts.radius_m),
         branches: to_cached_branches(places),
-        expires_at: cache_expires_at(places, now()),
+        expires_at: cache_expires_at(places, now(), options?.short),
         created_at: FieldValue.serverTimestamp(),
       });
     },
@@ -155,10 +166,10 @@ export function create_memory_branch_cache(now: () => Date = () => new Date()): 
       }
       return from_cached_branches(entry.branches);
     },
-    async set(parts, places) {
+    async set(parts, places, options) {
       entries.set(branch_cache_key(parts), {
         branches: to_cached_branches(places),
-        expires_at: cache_expires_at(places, now()),
+        expires_at: cache_expires_at(places, now(), options?.short),
       });
     },
   };

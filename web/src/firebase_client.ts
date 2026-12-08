@@ -99,6 +99,8 @@ export interface StopInOrder {
   /** "Any gas station" for a kind-of-place stop. */
   category_label: string | null;
   hours: StopHours | null;
+  /** Miles to the nearest branch found when it is more than 5 mi from the search center. Absent in older saved results. */
+  far_nearest_miles?: number | null;
 }
 
 /** One way of running the trip: the fastest, or one with another branch swapped in. */

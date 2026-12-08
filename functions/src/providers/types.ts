@@ -21,9 +21,17 @@ export interface ProviderMatrixRequest {
 /** How a provider found a stop's branches. "cache" is added by route_planner.ts. */
 export type BranchSearchPath = "text_search" | "category" | "address" | "broad";
 
+/** How long one step of a provider's store search took, for the "Search timing" log. */
+export interface BranchSearchStep {
+  step: BranchSearchPath;
+  ms: number;
+}
+
 export interface BranchSearchResult {
   places: Place[];
   path: BranchSearchPath;
+  /** Time per step, in the order the steps finished. Absent for single-request providers. */
+  steps?: BranchSearchStep[];
 }
 
 /** What a provider instance has used so far, for logging and the comparison script. */

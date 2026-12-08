@@ -8,6 +8,7 @@ import { HttpsError, onCall, type CallableRequest } from "firebase-functions/v2/
 import { create_firestore_branch_cache } from "./branch_cache";
 import {
   DEFAULT_GEOAPIFY_TIME_FACTOR,
+  DEFAULT_GOOGLE_PLACES_FALLBACK_PER_DAY,
   DEFAULT_GOOGLE_TIMING,
   DEFAULT_GOOGLE_TIMING_DAILY_CAP,
   DEFAULT_MAP_PROVIDER,
@@ -18,6 +19,7 @@ import {
   type ProviderName,
 } from "./config";
 import { MapApiError } from "./map_api_error";
+import { create_google_places_fallback } from "./places_fallback";
 import { render_route_map } from "./route_map";
 import { create_provider, free_searches_for, parse_provider_name } from "./providers/select_provider";
 import type { MapProvider } from "./providers/types";
@@ -61,6 +63,12 @@ const GEOAPIFY_TIME_FACTOR = defineString("GEOAPIFY_TIME_FACTOR", {
 const GOOGLE_TIMING_DAILY_CAP = defineInt("GOOGLE_TIMING_DAILY_CAP", {
   default: DEFAULT_GOOGLE_TIMING_DAILY_CAP,
   description: "Google route timings per UTC day; past this the padded Geoapify times are shown.",
+});
+
+/** Google Places fallback searches per UTC day for the whole app; past this the fallback is skipped. */
+const GOOGLE_PLACES_FALLBACK_PER_DAY = defineInt("GOOGLE_PLACES_FALLBACK_PER_DAY", {
+  default: DEFAULT_GOOGLE_PLACES_FALLBACK_PER_DAY,
+  description: "Google Places Text Search fallbacks per UTC day for stops Geoapify covers thinly.",
 });
 
 function require_google_user(request: CallableRequest<unknown>): string {
@@ -130,9 +138,16 @@ export const find_best_route = onCall(
         { enabled: GOOGLE_TIMING.value(), api_key: GOOGLE_MAPS_API_KEY.value() },
         create_firestore_timing_counter(db, GOOGLE_TIMING_DAILY_CAP.value()),
       );
+      const geoapify_key = GEOAPIFY_API_KEY.value();
       const { route } = await plan_route(provider, route_request, {
         branch_cache: create_firestore_branch_cache(db),
         route_timer,
+        places_fallback: create_google_places_fallback(
+          { api_key: GOOGLE_MAPS_API_KEY.value() },
+          create_firestore_daily_counter(db, "google_places_fallback_calls", GOOGLE_PLACES_FALLBACK_PER_DAY.value()),
+        ),
+        // Fallback branches are cached with a Geoapify street address instead of Google's.
+        describe_location: async (location) => (await reverse_geocode(geoapify_key, location)).address,
         time_factor: parse_time_factor(GEOAPIFY_TIME_FACTOR.value()),
         stats,
       });
@@ -163,8 +178,12 @@ export const find_best_route = onCall(
         stop_searches: stats.stops.map((stop) => ({
           store_search_ms: stop.store_search_ms,
           path: stop.path,
+          steps: stop.steps ?? null,
           branches_found: stop.branches_found,
+          fallback: stop.fallback,
+          fallback_ms: stop.fallback_ms,
         })),
+        google_places_calls: stats.google_places_calls,
         matrix_ms: stats.matrix_ms,
         google_timing_ms: stats.google_timing_ms,
         timing_source: stats.timing_source,

@@ -73,19 +73,31 @@ export interface MatchablePlace {
 }
 
 /**
- * The best match of the place's name and brand against the query. A brand:wikidata equal to
- * the chain's known ID (store_aliases.ts) counts as exact.
+ * The best match of the place's name and brand against the query and any other exact spellings
+ * of it (a chain's alias names from store_aliases.ts). A brand:wikidata equal to the chain's known
+ * ID counts as exact.
  */
-export function match_place(place: MatchablePlace, query: string, wikidata: string | null = null): NameMatch {
+export function match_place(
+  place: MatchablePlace,
+  query: string,
+  wikidata: string | null = null,
+  other_exact_names: readonly string[] = [],
+): NameMatch {
   if (wikidata && place.brand_wikidata && place.brand_wikidata.trim().toUpperCase() === wikidata.toUpperCase()) {
     return "exact";
   }
-  const by_name = match_name(place.name, query);
-  const by_brand = place.brand ? match_name(place.brand, query) : "none";
-  if (by_name === "exact" || by_brand === "exact") {
-    return "exact";
+  let best: NameMatch = "none";
+  for (const wanted of [query, ...other_exact_names]) {
+    const by_name = match_name(place.name, wanted);
+    const by_brand = place.brand ? match_name(place.brand, wanted) : "none";
+    if (by_name === "exact" || by_brand === "exact") {
+      return "exact";
+    }
+    if (by_name === "whole_word" || by_brand === "whole_word") {
+      best = "whole_word";
+    }
   }
-  return by_name === "whole_word" || by_brand === "whole_word" ? "whole_word" : "none";
+  return best;
 }
 
 /**
@@ -116,11 +128,16 @@ export function merge_same_store<T extends { name: string; location: LatLng | nu
 }
 
 /**
- * Keeps exact matches (by name, brand or brand:wikidata) if there are any, otherwise whole-word
- * matches. Order is preserved.
+ * Keeps exact matches (by name, brand, brand:wikidata or any of other_exact_names) if there are
+ * any, otherwise whole-word matches. Order is preserved.
  */
-export function filter_by_name<T extends MatchablePlace>(places: T[], query: string, wikidata: string | null = null): T[] {
-  const matches = places.map((place) => match_place(place, query, wikidata));
+export function filter_by_name<T extends MatchablePlace>(
+  places: T[],
+  query: string,
+  wikidata: string | null = null,
+  other_exact_names: readonly string[] = [],
+): T[] {
+  const matches = places.map((place) => match_place(place, query, wikidata, other_exact_names));
   const exact = places.filter((_, index) => matches[index] === "exact");
   if (exact.length > 0) {
     return exact;

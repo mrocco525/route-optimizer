@@ -40,9 +40,9 @@ describe("normalize_store_name", () => {
 });
 
 describe("branch_cache_key version", () => {
-  it("starts with v3 so entries saved under older rules are ignored", () => {
-    expect(BRANCH_CACHE_KEY_VERSION).toBe("v3");
-    expect(branch_cache_key({ ...PARTS, store: "Kohl's" })).toBe("v3__geoapify__kohls__40.06_-83.11__15000");
+  it("starts with v4 so entries saved under older rules are ignored", () => {
+    expect(BRANCH_CACHE_KEY_VERSION).toBe("v4");
+    expect(branch_cache_key({ ...PARTS, store: "Kohl's" })).toBe("v4__geoapify__kohls__40.06_-83.11__15000");
   });
 
   it("does not read an old unversioned entry, like the empty one cached for kohls", async () => {
@@ -63,14 +63,49 @@ describe("branch_cache_key version", () => {
     const cache = create_firestore_branch_cache(fake_db);
     expect(await cache.get({ ...PARTS, store: "kohls" })).toBeNull();
     await cache.set({ ...PARTS, store: "Kohl's" }, [TARGET]);
-    expect([...docs.keys()]).toContain("v3__geoapify__kohls__40.06_-83.11__15000");
+    expect([...docs.keys()]).toContain("v4__geoapify__kohls__40.06_-83.11__15000");
     expect(await cache.get({ ...PARTS, store: "kohls" })).toHaveLength(1);
+  });
+
+  it("ignores the v3 entry that held only the far 7-Brew (docs/diagnosis_7brew.md)", async () => {
+    const parts = { provider: "geoapify" as const, store: "7 Brew", center: { lat: 40.05462, lng: -83.12404 }, radius_m: 15000 };
+    const docs = new Map<string, Record<string, unknown>>([
+      [
+        "v3__geoapify__7_brew__40.05_-83.12__15000",
+        { branches: [{ name: "7-Brew", address: "Dillmont Drive", lat: 40.134, lon: -83.016, provider_id: "x" }], expires_at: new Date(Date.now() + 30 * DAY_MS) },
+      ],
+    ]);
+    const fake_db = {
+      collection: () => ({ doc: (id: string) => ({ get: async () => ({ exists: docs.has(id), get: (field: string) => docs.get(id)?.[field] }) }) }),
+    } as unknown as Firestore;
+    expect(branch_cache_key(parts)).toBe("v4__geoapify__7_brew__40.05_-83.12__15000");
+    expect(await create_firestore_branch_cache(fake_db).get(parts)).toBeNull();
+  });
+});
+
+describe("Google fallback branches and short entries", () => {
+  it("keeps the google source flag through a round trip", async () => {
+    const cache = create_memory_branch_cache();
+    const google: Place = { id: "ChIJ_cemetery", name: "7 Brew", address: "4266 Cemetery Rd, Hilliard, OH", location: { lat: 40.0328, lng: -83.1304 }, business_status: null, source: "google" };
+    await cache.set(PARTS, [TARGET, google]);
+    const back = await cache.get(PARTS);
+    expect(back?.map((place) => place.source ?? null)).toEqual([null, "google"]);
+  });
+
+  it("keeps a short entry 1 day instead of 30", async () => {
+    let now = new Date("2026-12-08T12:00:00Z");
+    const cache = create_memory_branch_cache(() => now);
+    await cache.set(PARTS, [TARGET], { short: true });
+    now = new Date("2026-12-09T13:00:00Z");
+    expect(await cache.get(PARTS)).toBeNull();
+    expect(cache_expires_at([TARGET], new Date(0), true).getTime()).toBe(DAY_MS);
+    expect(cache_expires_at([TARGET], new Date(0)).getTime()).toBe(30 * DAY_MS);
   });
 });
 
 describe("branch_cache_key", () => {
   it("combines provider, normalized store name, center to 2 decimals and radius", () => {
-    expect(branch_cache_key(PARTS)).toBe("v3__geoapify__whole_foods__40.06_-83.11__15000");
+    expect(branch_cache_key(PARTS)).toBe("v4__geoapify__whole_foods__40.06_-83.11__15000");
   });
 
   it("gives the same key for the same store typed differently nearby", () => {

@@ -10,6 +10,7 @@ import { haversine_meters } from "../branch_selection";
 import {
   GEOAPIFY_BRANCH_CATEGORIES,
   GEOAPIFY_BROAD_CATEGORIES,
+  GEOAPIFY_CATERING_CATEGORIES,
   GEOAPIFY_BROAD_TIMEOUT_MS,
   GEOAPIFY_COUNTRY_FILTER,
   GEOAPIFY_GEOCODE_URL,
@@ -23,9 +24,16 @@ import { MapApiError } from "../map_api_error";
 import { GEOAPIFY_MATRIX_BILLING, pair_key } from "../matrix_plan";
 import type { LatLng, LegCost, Place } from "../types";
 import type { StopCategory } from "../stop_categories";
-import { brand_wikidata_for } from "../store_aliases";
+import { search_store_names, store_matcher } from "../store_aliases";
 import { filter_by_name, merge_same_store } from "./name_matching";
-import type { BranchSearchResult, MapProvider, MatrixPoint, ProviderMatrixRequest, ProviderUsage } from "./types";
+import type {
+  BranchSearchResult,
+  BranchSearchStep,
+  MapProvider,
+  MatrixPoint,
+  ProviderMatrixRequest,
+  ProviderUsage,
+} from "./types";
 
 const MAX_LOGGED_BODY_LENGTH = 4000;
 const PLACES_PER_CREDIT = 20;
@@ -286,11 +294,23 @@ export function create_geoapify_provider(api_key: string): MapProvider {
     },
 
     async find_branches(query: string, center: LatLng, radius_m: number, limit: number): Promise<BranchSearchResult> {
-      // A known chain also matches on its brand:wikidata tag.
-      const wikidata = brand_wikidata_for(query);
-      async function search_places(categories: string, timeout_ms: number, signal?: AbortSignal): Promise<Place[]> {
+      // A known chain also matches on its brand:wikidata tag and on every alias spelling.
+      const { wikidata, exact_names } = store_matcher(query);
+      const keep_matches = (places: Place[]) =>
+        merge_same_store(filter_by_name(places, query, wikidata, exact_names), SAME_STORE_METERS);
+      const steps: BranchSearchStep[] = [];
+      const timed = async <T>(step: BranchSearchStep["step"], work: Promise<T>): Promise<T> => {
+        const started = performance.now();
+        try {
+          return await work;
+        } finally {
+          steps.push({ step, ms: Math.round(performance.now() - started) });
+        }
+      };
+
+      async function fetch_places(name: string, categories: string, timeout_ms: number, signal?: AbortSignal): Promise<Place[]> {
         const url = url_with_key(GEOAPIFY_PLACES_URL, {
-          name: query,
+          name,
           categories,
           filter: `circle:${lon_lat(center)},${Math.round(radius_m)}`,
           bias: `proximity:${lon_lat(center)}`,
@@ -299,7 +319,25 @@ export function create_geoapify_provider(api_key: string): MapProvider {
         counts.place_search_requests += 1;
         const places = parse_places_response(await geoapify_json(url, "Geoapify Places", { timeout_ms, signal }));
         add_credits(Math.max(1, Math.ceil(places.length / PLACES_PER_CREDIT)));
-        return merge_same_store(filter_by_name(places, query, wikidata), SAME_STORE_METERS);
+        return places;
+      }
+
+      // One request per spelling and category group, in parallel: the name filter is a literal
+      // substring match, so a chain's other spellings ("7-Brew" next to "7 Brew") are sent too.
+      // Results are merged by place ID. One slow or failed request doesn't sink the others; the
+      // search fails only when every request failed.
+      async function search_places(category_groups: string[], timeout_ms: number, signal?: AbortSignal): Promise<Place[]> {
+        const settled = await Promise.allSettled(
+          search_store_names(query).flatMap((name) =>
+            category_groups.map((categories) => fetch_places(name, categories, timeout_ms, signal)),
+          ),
+        );
+        const found = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+        if (found.length === 0) {
+          throw (settled[0] as PromiseRejectedResult).reason;
+        }
+        const seen = new Set<string>();
+        return keep_matches(found.flat().filter((place) => !seen.has(place.id) && seen.add(place.id)));
       }
 
       async function search_by_address(signal: AbortSignal): Promise<Place[]> {
@@ -307,13 +345,17 @@ export function create_geoapify_provider(api_key: string): MapProvider {
         const in_circle = results.filter(
           (place) => place.location !== null && haversine_meters(center, place.location) <= radius_m,
         );
-        return merge_same_store(filter_by_name(in_circle, query, wikidata), SAME_STORE_METERS);
+        return keep_matches(in_circle);
       }
 
-      // 1. Specific store categories: fast, and covers most chains.
-      const by_category = await search_places(GEOAPIFY_BRANCH_CATEGORIES, MAP_TIMEOUT_MS);
+      // 1. Specific store categories and, in a parallel request, cafes and fast food: fast, and
+      //    covers most chains.
+      const by_category = await timed(
+        "category",
+        search_places([GEOAPIFY_BRANCH_CATEGORIES, GEOAPIFY_CATERING_CATEGORIES], MAP_TIMEOUT_MS),
+      );
       if (by_category.length > 0) {
-        return { places: by_category, path: "category" };
+        return { places: by_category, path: "category", steps };
       }
 
       // 2. The address lookup (about 1 s) and the broad category (9-20 s, it finds stores missing
@@ -326,18 +368,20 @@ export function create_geoapify_provider(api_key: string): MapProvider {
           (value) => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error }),
         );
-      const address = settle(search_by_address(address_control.signal));
-      const broad = settle(search_places(GEOAPIFY_BROAD_CATEGORIES, GEOAPIFY_BROAD_TIMEOUT_MS, broad_control.signal));
+      const address = settle(timed("address", search_by_address(address_control.signal)));
+      const broad = settle(
+        timed("broad", search_places([GEOAPIFY_BROAD_CATEGORIES], GEOAPIFY_BROAD_TIMEOUT_MS, broad_control.signal)),
+      );
 
       const address_result = await address;
       if (address_result.ok && address_result.value.length > 0) {
         broad_control.abort();
-        return { places: address_result.value, path: "address" };
+        return { places: address_result.value, path: "address", steps };
       }
       const broad_result = await broad;
       address_control.abort();
       if (broad_result.ok) {
-        return { places: broad_result.value, path: "broad" };
+        return { places: broad_result.value, path: "broad", steps };
       }
       throw broad_result.error;
     },

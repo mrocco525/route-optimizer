@@ -3,10 +3,17 @@
 
 import { HttpsError } from "firebase-functions/v2/https";
 import type { BranchCache } from "./branch_cache";
-import { search_center, search_radius_meters, select_branches, type PlaceWithLocation } from "./branch_selection";
+import {
+  haversine_meters,
+  search_center,
+  search_radius_meters,
+  select_branches,
+  type PlaceWithLocation,
+} from "./branch_selection";
 import {
   BRANCH_SEARCH_LIMIT,
   DEFAULT_DWELL_MINUTES,
+  FAR_BRANCH_NOTE_MILES,
   METERS_PER_MILE,
   SEARCH_RADIUS_ROUNDING_METERS,
   SHOW_APPLE_MAPS_LINK,
@@ -16,12 +23,14 @@ import { build_apple_maps_url, build_maps_url, type MapsDestination, type MapsLi
 import { needed_pairs, pair_key, plan_matrix_requests } from "./matrix_plan";
 import { check_hours, wall_clock } from "./opening_hours_check";
 import { find_best_plan, type OptimizerResult, type PlannedLeg } from "./optimizer";
-import type { BranchSearchPath, MapProvider, MatrixPoint } from "./providers/types";
+import { merge_branch_lists, needs_fallback, type FallbackOutcome, type PlacesFallback } from "./places_fallback";
+import type { BranchSearchPath, BranchSearchStep, MapProvider, MatrixPoint } from "./providers/types";
 import { find_stop_category } from "./stop_categories";
 import { canonical_store_name } from "./store_aliases";
 import { pad_seconds, type RouteTimer, type TimingFallbackReason, type TimingOutcome } from "./route_timing";
 import type {
   AlternativeRoute,
+  AttributionItem,
   Departure,
   LatLng,
   LegCost,
@@ -44,6 +53,11 @@ export interface StopSearchStats {
   store_search_ms: number;
   path: BranchSearchPath | "cache";
   branches_found: number;
+  /** The provider's time per step (Geoapify: category, address, broad). Absent on a cache hit. */
+  steps?: BranchSearchStep[];
+  /** What the Google Places fallback did; null on a cache hit or for a kind-of-place stop. */
+  fallback: FallbackOutcome | null;
+  fallback_ms: number | null;
 }
 
 /** Filled in while a search runs, so index.ts can log it even when the search fails. */
@@ -59,6 +73,8 @@ export interface SearchStats {
   plans_tried: number | null;
   branches: number | null;
   matrix_requests: number | null;
+  /** Google Places Text Search requests made by the fallback. */
+  google_places_calls: number;
   /** Geoapify's free-flow totals for the chosen route, before padding or Google timing. */
   raw_total_seconds: number | null;
   raw_total_meters: number | null;
@@ -80,6 +96,7 @@ export function new_search_stats(provider: ProviderName): SearchStats {
     plans_tried: null,
     branches: null,
     matrix_requests: null,
+    google_places_calls: 0,
     raw_total_seconds: null,
     raw_total_meters: null,
     shown_total_seconds: null,
@@ -92,6 +109,13 @@ export interface PlanOptions {
   branch_cache?: BranchCache | null;
   /** Times the winning route when the provider isn't Google. Absent means padded times. */
   route_timer?: RouteTimer | null;
+  /** Fills in named stops with thin coverage when the provider isn't Google. Absent means no fallback. */
+  places_fallback?: PlacesFallback | null;
+  /**
+   * A street address for a point, used to cache fallback branches without Google's address.
+   * Without it, or when it returns null, a stop with fallback branches isn't cached.
+   */
+  describe_location?: ((location: LatLng) => Promise<string | null>) | null;
   /** Multiplies Geoapify's free-flow times when Google timing isn't used. */
   time_factor: number;
   stats?: SearchStats;
@@ -119,7 +143,49 @@ function round_miles(meters: number): number {
 }
 
 function google_id(provider: MapProvider, place: Place): string | null {
-  return provider.has_google_place_ids ? place.id : null;
+  return provider.has_google_place_ids || place.source === "google" ? place.id : null;
+}
+
+/** Shown with the result whenever a branch came from the Google Places fallback. */
+export const GOOGLE_FALLBACK_ATTRIBUTION: AttributionItem = { label: "Google Maps", url: null };
+
+/**
+ * The copy of a stop's places that may go into branch_cache. Google fallback branches keep only
+ * their place ID and coordinates; their name becomes the store name searched for and their
+ * address comes from `describe_location`. Null when an address can't be found, so the stop
+ * isn't cached rather than cached with Google's name and address.
+ */
+export async function cacheable_places(
+  places: Place[],
+  store_name: string,
+  describe_location: PlanOptions["describe_location"],
+): Promise<Place[] | null> {
+  if (!places.some((place) => place.source === "google")) {
+    return places;
+  }
+  if (!describe_location) {
+    return null;
+  }
+  const described = await Promise.all(
+    places.map(async (place): Promise<Place | null> => {
+      if (place.source !== "google") {
+        return place;
+      }
+      const address = place.location ? await describe_location(place.location).catch(() => null) : null;
+      return address ? { id: place.id, name: store_name, address, location: place.location, business_status: null, source: "google" } : null;
+    }),
+  );
+  return described.every((place): place is Place => place !== null) ? described : null;
+}
+
+/** Miles from the center to the nearest place, rounded to 0.1, when it is past FAR_BRANCH_NOTE_MILES. */
+export function far_nearest_miles(places: Place[], center: LatLng): number | null {
+  const distances = places.flatMap((place) => (place.location ? [haversine_meters(center, place.location)] : []));
+  if (distances.length === 0) {
+    return null;
+  }
+  const nearest = Math.min(...distances);
+  return nearest > FAR_BRANCH_NOTE_MILES * METERS_PER_MILE ? round_miles(nearest) : null;
 }
 
 function sum_legs(legs: LegCost[]): LegCost {
@@ -251,6 +317,9 @@ async function plan_route_inner(
     const key = { provider: provider.provider_name, store: search_name, center, radius_m: radius_meters };
     let places: Place[] | null = null;
     let path: StopSearchStats["path"] = "cache";
+    let steps: BranchSearchStep[] | undefined;
+    let fallback: FallbackOutcome | null = null;
+    let fallback_ms: number | null = null;
     if (cache) {
       places = await cache.get(key).catch(() => null);
     }
@@ -260,11 +329,40 @@ async function plan_route_inner(
         : await provider.find_branches(search_name, center, radius_meters, limit);
       places = found.places;
       path = found.path;
+      steps = found.steps;
+      // A named stop with thin coverage gets one Google Text Search (Google is already the provider otherwise).
+      const fallback_search = options.places_fallback;
+      if (!category && fallback_search && provider.provider_name !== "google") {
+        fallback = "not_needed";
+        if (needs_fallback(places, center, radius_meters)) {
+          const fallback_started = clock();
+          const result = await fallback_search(search_name, center, radius_meters);
+          fallback_ms = elapsed(fallback_started);
+          fallback = result.outcome;
+          stats.google_places_calls += result.google_calls;
+          if (result.outcome === "used") {
+            places = merge_branch_lists(places, result.places, center, radius_meters, limit);
+          }
+        }
+      }
       if (cache) {
-        await cache.set(key, places).catch(() => undefined);
+        const to_cache = await cacheable_places(places, search_name, options.describe_location);
+        if (to_cache) {
+          // A thin result whose fallback was skipped is retried tomorrow instead of in 30 days.
+          const short = fallback === "daily_cap" || fallback === "error";
+          await cache.set(key, to_cache, { short }).catch(() => undefined);
+        }
       }
     }
-    stats.stops[stop_index] = { stop, store_search_ms: elapsed(search_started), path, branches_found: places.length };
+    stats.stops[stop_index] = {
+      stop,
+      store_search_ms: elapsed(search_started),
+      path,
+      branches_found: places.length,
+      ...(steps ? { steps } : {}),
+      fallback,
+      fallback_ms,
+    };
     return places;
   };
   const stop_results = await Promise.all(stops.map(find_stop));
@@ -283,6 +381,7 @@ async function plan_route_inner(
   });
   const all_branches = branch_nodes_per_stop.flat();
   stats.branches = all_branches.length;
+  const far_miles_per_stop = stop_results.map((places) => far_nearest_miles(places, center));
 
   // Step 6: only the pairs the optimizer can use, grouped into the cheapest requests.
   const start_point: MatrixPoint = {
@@ -424,6 +523,7 @@ async function plan_route_inner(
         location: branch.place.location,
         category_label: categories[branch.stop_index]?.label ?? null,
         hours: hours.status === "unknown" ? null : hours,
+        far_nearest_miles: far_miles_per_stop[branch.stop_index],
       };
     });
     const total = sum_legs(view_legs);
@@ -479,7 +579,10 @@ async function plan_route_inner(
   return {
     ...fastest,
     provider: provider.provider_name,
-    attribution: provider.attribution,
+    attribution:
+      provider.provider_name !== "google" && all_branches.some((branch) => branch.place.source === "google")
+        ? [...provider.attribution, GOOGLE_FALLBACK_ATTRIBUTION]
+        : provider.attribution,
     // Saved homes keep this ID; Geoapify IDs are only used to recognise the home, never in links.
     end_place_id: end.kind === "place_id" ? end.place_id : end.kind === "start" ? "start" : (end_place as Place).id,
     end_label,

@@ -10,7 +10,7 @@ vi.mock("firebase-functions", () => ({
   },
 }));
 
-import { GEOAPIFY_BRANCH_CATEGORIES, GEOAPIFY_BROAD_CATEGORIES, MAP_TIMEOUT_MS } from "../src/config";
+import { GEOAPIFY_BRANCH_CATEGORIES, GEOAPIFY_BROAD_CATEGORIES, GEOAPIFY_CATERING_CATEGORIES, MAP_TIMEOUT_MS } from "../src/config";
 import { MapApiError } from "../src/map_api_error";
 import { pair_key } from "../src/matrix_plan";
 import {
@@ -161,7 +161,8 @@ describe("create_geoapify_provider", () => {
   });
 
   it("searches places by name in a circle and keeps exact name matches only", async () => {
-    responses.push(json_response(fixture("geoapify_places_target.json")));
+    // Store categories first, then cafes and fast food in a parallel request.
+    responses.push(json_response(fixture("geoapify_places_target.json")), json_response({ type: "FeatureCollection", features: [] }));
     const provider = create_geoapify_provider(API_KEY);
     const result = await provider.find_branches("target", { lat: 40.05, lng: -83.1 }, 15000.4, 20);
     expect(result.path).toBe("category");
@@ -173,7 +174,9 @@ describe("create_geoapify_provider", () => {
     expect(params.get("filter")).toBe("circle:-83.1,40.05,15000");
     expect(params.get("bias")).toBe("proximity:-83.1,40.05");
     expect(params.get("limit")).toBe("20");
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].url.searchParams.get("categories")).toBe(GEOAPIFY_CATERING_CATEGORIES);
+    expect(calls[1].url.searchParams.get("name")).toBe("target");
   });
 
   // ---- The parallel fallback: address lookup and broad category start together ----
@@ -248,7 +251,8 @@ describe("create_geoapify_provider", () => {
     });
     const provider = create_geoapify_provider(API_KEY);
     const pending = provider.find_branches("Target", { lat: 40.05, lng: -83.1 }, 20000, 20);
-    await vi.waitFor(() => expect(calls).toHaveLength(3));
+    // Two step-1 requests (stores, cafes and fast food), then the address lookup and the broad search.
+    await vi.waitFor(() => expect(calls).toHaveLength(4));
     expect(release_address).not.toBeNull();
     release_address!();
     const result = await pending;
@@ -272,8 +276,8 @@ describe("create_geoapify_provider", () => {
     const result = await provider.find_branches("Costco", { lat: 40.0334, lng: -83.1588 }, 15000, 20);
     expect(result.path).toBe("broad");
     expect(result.places.map((place) => place.id)).toEqual(["plain_city"]);
-    expect(calls).toHaveLength(3);
-    expect(provider.usage()).toMatchObject({ place_search_requests: 2, geocode_requests: 1, credits: 3 });
+    expect(calls).toHaveLength(4);
+    expect(provider.usage()).toMatchObject({ place_search_requests: 3, geocode_requests: 1, credits: 4 });
   });
 
   it("uses the broad search when the address lookup fails, and fails only when both fail", async () => {
@@ -345,6 +349,7 @@ describe("create_geoapify_provider", () => {
           { properties: { place_id: "x1", name: "Kohl's Optical", lat: 40.07, lon: -83.2, datasource: { raw: { brand: "Optical World" } } } },
         ],
       }),
+      json_response({ type: "FeatureCollection", features: [] }),
     );
     const result = await create_geoapify_provider(API_KEY).find_branches("Kohl's", { lat: 40.05, lng: -83.1 }, 30000, 20);
     expect(result.places.map((place) => place.id)).toEqual(["k1", "k2"]);
@@ -367,5 +372,72 @@ describe("to_geoapify_place brand fields", () => {
     const plain = to_geoapify_place({ place_id: "t2", name: "Corner Shop", lat: 40, lon: -83 });
     expect(plain?.brand).toBeUndefined();
     expect(plain?.brand_wikidata).toBeUndefined();
+  });
+});
+
+describe("find_branches with alias spellings (docs/diagnosis_7brew.md)", () => {
+  it("sends every 7 Brew spelling, searches cafes and fast food, keeps '7 Brew Coffee' next to '7-Brew' and times the step", async () => {
+    const names: string[] = [];
+    const categories: string[] = [];
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const url = new URL(String(input));
+      const name = url.searchParams.get("name") ?? "";
+      names.push(name);
+      categories.push(url.searchParams.get("categories") ?? "");
+      // Geoapify's name filter is a literal substring match: "7 Brew" doesn't find "7-Brew".
+      const features =
+        name === "7 Brew"
+          ? [{ properties: { place_id: "high", name: "7 Brew Coffee", lat: 40.0056, lon: -83.009 } }]
+          : name === "7-Brew"
+            ? [{ properties: { place_id: "polaris", name: "7-Brew", lat: 40.1342, lon: -83.0162, datasource: { raw: { "brand:wikidata": "Q131838275" } } } }]
+            : [];
+      return json_response({ type: "FeatureCollection", features });
+    });
+    const result = await create_geoapify_provider(API_KEY).find_branches("7 Brew", { lat: 40.0546, lng: -83.124 }, 15000, 20);
+    // Each spelling goes once with the store categories and once with cafes and fast food.
+    expect(names.sort()).toEqual(["7 Brew", "7 Brew", "7-Brew", "7-Brew", "7Brew", "7Brew"]);
+    expect(categories.filter((sent) => sent === GEOAPIFY_BRANCH_CATEGORIES)).toHaveLength(3);
+    expect(categories.filter((sent) => sent === GEOAPIFY_CATERING_CATEGORIES)).toHaveLength(3);
+    expect(GEOAPIFY_BRANCH_CATEGORIES).not.toContain("catering");
+    expect(result.path).toBe("category");
+    expect(result.places.map((place) => place.id).sort()).toEqual(["high", "polaris"]);
+    expect(result.steps?.map((step) => step.step)).toEqual(["category"]);
+    expect(result.steps?.[0].ms).toBeGreaterThanOrEqual(0);
+  });
+
+  it("finds OpenStreetMap's 'TJ Maxx' for T.J. Maxx", async () => {
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const name = new URL(String(input)).searchParams.get("name");
+      const features = name === "TJ Maxx" ? [{ properties: { place_id: "tj1", name: "TJ Maxx", lat: 40.06, lon: -83.1 } }] : [];
+      return json_response({ type: "FeatureCollection", features });
+    });
+    const result = await create_geoapify_provider(API_KEY).find_branches("T.J. Maxx", { lat: 40.05, lng: -83.1 }, 15000, 20);
+    expect(result.places.map((place) => place.id)).toEqual(["tj1"]);
+  });
+});
+
+describe("find_branches when one of its parallel requests fails", () => {
+  it("keeps what the other spellings and categories found", async () => {
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("name") === "7Brew") {
+        const error = new Error("timed out");
+        error.name = "TimeoutError";
+        throw error;
+      }
+      const features =
+        url.searchParams.get("name") === "7 Brew" && url.searchParams.get("categories") === GEOAPIFY_CATERING_CATEGORIES
+          ? [{ properties: { place_id: "cemetery", name: "7 Brew Coffee", lat: 40.0328, lon: -83.1304 } }]
+          : [];
+      return json_response({ type: "FeatureCollection", features });
+    });
+    const result = await create_geoapify_provider(API_KEY).find_branches("7 Brew", { lat: 40.0546, lng: -83.124 }, 15000, 20);
+    expect(result.path).toBe("category");
+    expect(result.places.map((place) => place.id)).toEqual(["cemetery"]);
+  });
+
+  it("fails only when every request failed", async () => {
+    vi.stubGlobal("fetch", async () => new Response("down", { status: 503 }));
+    await expect(create_geoapify_provider(API_KEY).find_branches("7 Brew", { lat: 40.05, lng: -83.1 }, 15000, 20)).rejects.toBeInstanceOf(MapApiError);
   });
 });

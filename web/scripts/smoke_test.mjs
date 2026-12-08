@@ -61,8 +61,14 @@ function check_result(run, result) {
     check(result.stops_in_order.every((stop) => /^[A-Za-z0-9_-]{10,}$/.test(stop.place_id ?? "")), "a stop has no real Google place ID", problems);
     check(result.maps_url.includes("waypoint_place_ids="), "maps_url has no waypoint_place_ids", problems);
   } else {
-    // Geoapify IDs are never put in links; waypoints are "Name, address" text.
-    check(result.stops_in_order.every((stop) => stop.place_id === null), "a Geoapify stop leaked a place ID", problems);
+    // Geoapify IDs are never put in links; waypoints are "Name, address" text. Only a branch from
+    // the Google Places fallback carries a (Google) place ID, and then Google is attributed.
+    const google_attributed = result.attribution.some((item) => item.label === "Google Maps");
+    check(
+      result.stops_in_order.every((stop) => stop.place_id === null || (google_attributed && /^[A-Za-z0-9_-]{10,}$/.test(stop.place_id))),
+      "a Geoapify stop leaked a place ID",
+      problems,
+    );
     check(result.maps_url.includes("waypoints="), "maps_url has no waypoints", problems);
   }
   check(result.maps_url.startsWith("https://www.google.com/maps/dir/?api=1"), "maps_url has the wrong prefix", problems);

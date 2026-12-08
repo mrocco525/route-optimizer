@@ -12,7 +12,7 @@ Store search, geocoding and branch and order choice come from the provider named
 - **Any-kind stops:** "gas", "coffee", "pharmacy", "grocery", "ATM", "bank", "post office", "car wash", "fast food" or "convenience store" (or "Any gas station" and so on) search that kind of place instead of a name, and the fastest one on the route wins. Categories live in `functions/src/stop_categories.ts`; gas stations are Geoapify `service.vehicle.fuel` (`commercial.gas` returned nothing in testing).
 - **Round trip:** **Back to start** on the End field ends the trip where it began, with no extra lookup.
 - **Leave time and time at each stop:** pick when you leave (now, in 15/30/60 minutes, or a time) and how long each stop takes. The result shows "Leave", "Arrive" at each stop and "Back by" / "Done by".
-- **Opening hours:** OpenStreetMap `opening_hours` from Geoapify, checked against your arrival time in your time zone: "Open until 10 PM", "Closes 9 PM" (closing within 15 minutes of leaving) or "Closed when you arrive (opens 8 AM)". Hours are cached with the branches (cache key `v3`).
+- **Opening hours:** OpenStreetMap `opening_hours` from Geoapify, checked against your arrival time in your time zone: "Open until 10 PM", "Closes 9 PM" (closing within 15 minutes of leaving) or "Closed when you arrive (opens 8 AM)". Hours are cached with the branches (since cache key `v3`).
 - **Swap a branch:** each stop offers its other branch with the time difference ("+4 min"). One tap shows the whole trip with that branch, timed on the same scale as the fastest route (shown as "about"), with links, map and share following it; **Back to fastest route** returns.
 - **Saved trips and recent stops:** **Save trip** on the result card names and keeps the stops, locks, keep-order and how the trip ends; saved trips appear as chips above the planner. Recent stops feed the autofill. Both stay in the phone's localStorage.
 - **Route map:** the `route_map` callable draws a small map with the real road route (Geoapify Routing, 1 credit) and a pin per place (Geoapify Static Maps, about 1 credit + tiles / 4 + 1 per pin). It returns a data URL so the key stays on the server, is capped at `MAP_DAILY_CAP = 300` a day app-wide and never counts as a search.
@@ -26,6 +26,7 @@ functions/            Cloud Functions (2nd gen, Node.js 24, TypeScript)
   src/index.ts          callables: find_best_route, get_usage, reverse_geocode_location; params and secrets
   src/route_planner.ts  one route with any provider; cache, timing and per-step stats are passed in
   src/route_timing.ts   Google computeRoutes timing of the winning route, padded fallback
+  src/places_fallback.ts  one Google Places Text Search for stops Geoapify covers thinly; merge and dedupe
   src/branch_cache.ts   branch_cache keys, expiry and the Firestore and in-memory caches
   src/validation.ts     input checks                         (pure)
   src/store_aliases.ts  typed chain names -> canonical name and brand:wikidata ID (pure)
@@ -85,6 +86,7 @@ MAP_PROVIDER=geoapify          # or google
 GOOGLE_TIMING=true             # time the winning Geoapify route with Google computeRoutes
 GEOAPIFY_TIME_FACTOR=1.35      # padding for Geoapify times when Google timing isn't used
 GOOGLE_TIMING_DAILY_CAP=300    # Google timings per UTC day before falling back to padding
+GOOGLE_PLACES_FALLBACK_PER_DAY=100  # Google Places fallback searches per UTC day
 ```
 
 | Param | Kind | Default | What it does |
@@ -93,6 +95,7 @@ GOOGLE_TIMING_DAILY_CAP=300    # Google timings per UTC day before falling back 
 | `GOOGLE_TIMING` | `defineBoolean` | `true` | With Geoapify, one Google computeRoutes call times the winning route |
 | `GEOAPIFY_TIME_FACTOR` | `defineString` (parsed as a number) | `"1.35"` | Multiplies Geoapify's times when Google timing isn't used; values outside 1–3 fall back to 1.35 |
 | `GOOGLE_TIMING_DAILY_CAP` | `defineInt` | `300` | Google timing calls per UTC day, counted in `usage_daily/{YYYY-MM-DD}.google_timing_calls` |
+| `GOOGLE_PLACES_FALLBACK_PER_DAY` | `defineInt` | `100` | Google Places fallback searches per UTC day, counted in `usage_daily/{YYYY-MM-DD}.google_places_fallback_calls` |
 
 Change a value and redeploy the functions. Both callables read it: `find_best_route` uses that provider, and `get_usage` reports that provider's free limit (`FREE_SEARCHES_PER_MONTH` in `config.ts`: google 5, geoapify 20). The web app shows whatever number the server returns.
 
@@ -218,17 +221,27 @@ A Google failure never fails the search. With `MAP_PROVIDER=google` no extra cal
 
 Typed names are matched with case, accents, apostrophes, periods, hyphens, `&` and spacing ignored on both sides, so `kohls` = `Kohl's`, `tj maxx` = `T.J. Maxx` and `chick fil a` = `Chick-fil-A`. A place matches on its name or on the OpenStreetMap `brand` tag Geoapify returns in `properties.datasource.raw`; for a known chain, a matching `brand:wikidata` ID also counts.
 
-Geoapify's own name filter is literal (`kohls` finds nothing), so `functions/src/store_aliases.ts` maps common typed forms to the canonical chain name that is sent instead: Kohl's, Trader Joe's, Lowe's, Sam's Club, BJ's, Macy's, Dick's Sporting Goods, McDonald's, Wendy's, Chick-fil-A, T.J. Maxx, HomeGoods, Bath & Body Works, Barnes & Noble, CVS, Walgreens and Walmart (`walmart supercenter` goes as `Walmart`). Each entry also has the chain's Wikidata ID. Unknown names are sent as typed. To add a chain, add a line there; the test checks that no typed form points at two chains.
+Geoapify's own name filter is a literal substring match (`kohls` finds nothing, `7 Brew` finds "7 Brew Coffee" but not "7-Brew"), so `functions/src/store_aliases.ts` maps common typed forms to the canonical chain name that is sent instead: Kohl's, Trader Joe's, Lowe's, Sam's Club, BJ's, Macy's, Dick's Sporting Goods, McDonald's, Wendy's, Chick-fil-A, T.J. Maxx, HomeGoods, Bath & Body Works, Barnes & Noble, CVS, Walgreens, Walmart (`walmart supercenter` goes as `Walmart`) and 7 Brew. Each entry also has the chain's Wikidata ID. Every spelling in an entry counts as an exact match, so "7 Brew Coffee" is kept next to "7-Brew" instead of being dropped as a longer name. An entry's `search` list holds extra spellings that are sent to Geoapify too, in parallel: `7-Brew` and `7Brew` for 7 Brew, `TJ Maxx` for T.J. Maxx (OpenStreetMap's spelling around Columbus). Unknown names are sent as typed. To add a chain, add a line there; the test checks that no typed form points at two chains.
+
+## Thin coverage: the Google Places fallback
+
+OpenStreetMap misses many branches of newer chains: on 2026-12-08 Geoapify had 2 of the 7 Columbus-area 7 Brews and none of the nearest 5 (`docs/diagnosis_7brew.md`). After the Geoapify search for a named stop (not an any-kind stop), `places_fallback.ts` makes **one** Google Places Text Search for the stop name near the search center when Geoapify found fewer than 2 matching branches inside the search circle, or its nearest one is more than 5 miles from the center (`FALLBACK_MIN_BRANCHES`, `FAR_BRANCH_NOTE_MILES`). Google's results go through the same name matching, are limited to the circle and merged with Geoapify's: branches within 100 m of each other are one branch (Geoapify's copy, with opening hours, is kept), sorted by distance from the center. The usual detour ranking then keeps 2 per stop for the matrix.
+
+Calls are counted in `usage_daily/{YYYY-MM-DD}.google_places_fallback_calls`; past `GOOGLE_PLACES_FALLBACK_PER_DAY` (100) the fallback is skipped quietly and the thin result is cached for 1 day instead of 30. A Google failure never fails the search. When a shown branch came from Google, the card adds "Google Maps" to the attribution and the Maps links use its Google place ID.
+
+Fallback branches are cached as Google's terms allow: the place ID and coordinates only (at most 30 days). The cached name is the store name searched for ("7 Brew") and the address comes from Geoapify reverse geocoding (1 credit per Google branch, on the first search only). If no address can be found, that stop isn't cached.
+
+If a stop's nearest found branch is still more than 5 miles from the search center, the card says so under it: "Closest we found is 7.9 mi away".
 
 If a store still isn't found, the error names it: "Couldn't find kohls near your route. Check the spelling and try again."
 
 ## Branch cache (Firestore `branch_cache`)
 
-Before searching for a store, the function checks `branch_cache/{key}`. The key is a version (`v2`), the provider, the normalized canonical store name (lowercase, punctuation and extra spaces removed), the search center rounded to 2 decimal places (about 1 km) and the search radius (rounded to the nearest km). Each entry stores the branch list (name, address, lat, lon, provider id) and `expires_at`:
+Before searching for a store, the function checks `branch_cache/{key}`. The key is a version (`v4`), the provider, the normalized canonical store name (lowercase, punctuation and extra spaces removed), the search center rounded to 2 decimal places (about 1 km) and the search radius (rounded to the nearest km). Each entry stores the branch list (name, address, lat, lon, provider id) and `expires_at`:
 - 30 days out when branches were found,
 - 1 day out when none were, so a store that isn't nearby doesn't run the slow search every time.
 
-Entries past `expires_at` are ignored. Bump `BRANCH_CACHE_KEY_VERSION` in `branch_cache.ts` when matching changes: `v2` (2026-12-06) made every entry saved before the store-name fix unreachable, including the empty result cached for "kohls". Only Geoapify results are cached: Google's terms allow caching place IDs and coordinates, not names and addresses. Cache errors never fail a search.
+Entries past `expires_at` are ignored. Bump `BRANCH_CACHE_KEY_VERSION` in `branch_cache.ts` when matching changes: `v2` (2026-12-06) made every entry saved before the store-name fix unreachable, including the empty result cached for "kohls"; `v4` (2026-12-08) did the same for entries saved before the cafe and fast-food categories, alias spellings and the Google fallback, including the far-only "7 Brew" entry. With `MAP_PROVIDER=google` nothing is cached: Google's terms allow caching place IDs and coordinates, not names and addresses (fallback branches are cached without them, see above). Cache errors never fail a search.
 
 **Optional cleanup:** old entries are ignored but not deleted. To delete them automatically, add a Firestore TTL policy on the `branch_cache` collection group, field `expires_at` (Firebase console > Firestore > TTL, or `gcloud firestore fields ttls update expires_at --collection-group=branch_cache --enable-ttl`).
 
@@ -248,13 +261,13 @@ Each stop (when there are 2 or more) has a picker: **Any** (default), **First** 
 
 The web app shows a status line under the search button that changes on client-side timers: "Finding stores near you..." at once, "Picking the fastest order..." after 4 seconds, then "Still looking, one store is hard to find..." after 10 seconds. A typical search takes about 1–3 seconds. When a store isn't in Geoapify's specific store categories, the address lookup and the slow broad-category search (up to 25 seconds) run at the same time; the address result is used as soon as it matches and the broad search is cancelled. The callable's timeout is 60 seconds.
 
-Each search writes one structured log line ("Search timing") with `geocode_ms`, per-stop `store_search_ms` and `path` (cache, category, address, broad, or text_search for Google), `matrix_ms`, `google_timing_ms`, `timing_source` (google or padded) and `total_ms`. Read them with `npm run logs` in `/functions` or in the Cloud Logging console.
+Each search writes one structured log line ("Search timing") with `geocode_ms`, per-stop `store_search_ms`, `path` (cache, category, address, broad, or text_search for Google), `steps` (milliseconds per Geoapify step), `fallback` (not_needed, used, daily_cap, disabled or error) and `fallback_ms`, `google_places_calls`, `matrix_ms`, `google_timing_ms`, `timing_source` (google or padded) and `total_ms`. Read them with `npm run logs` in `/functions` or in the Cloud Logging console.
 
 ## Limits and data
 
 - `usage/{uid}`: `{ month_key: "YYYY-MM" (UTC), search_count, updated_at }`. A new month resets the count.
 - `app_usage/{YYYY-MM-DD}`: `{ search_count }` for the whole app per UTC day.
-- `usage_daily/{YYYY-MM-DD}`: `{ google_timing_calls, reverse_geocode_calls, map_calls }`, per UTC day for the whole app.
+- `usage_daily/{YYYY-MM-DD}`: `{ google_timing_calls, reverse_geocode_calls, map_calls, google_places_fallback_calls }`, per UTC day for the whole app.
 - `branch_cache/{key}`: found branches, see above.
 - A search is reserved in a transaction before Google is called. If anything fails afterwards, the user's monthly search is refunded; the daily app count is not, because Google was still called.
 - Firestore rules let a signed-in user read only `usage/{uid}` and `users/{uid}`. Clients can't write anywhere or read `app_usage`, `usage_daily` or `branch_cache`; only the functions use them, through the Admin SDK.
@@ -276,7 +289,7 @@ Each search writes one structured log line ("Search timing") with `geocode_ms`, 
 - Typed start and end addresses still use **Text Search Pro** (the Geocoding API wasn't confirmed enabled in the project).
 - **Geoapify** bills credits per day: 1 per geocode, 1 per 20 places, and max(sources, targets) x min(sources, targets, 10) per matrix request. A 3-stop search is about 41 credits (fewer when stores come from the branch cache); the free plan has 3,000 a day.
 - **Google timing** adds one Compute Routes Essentials call per Geoapify search, capped at `GOOGLE_TIMING_DAILY_CAP = 300` a day (about 9,300 a month, inside the 10,000 free).
-- Store searches try the specific categories first (under 1 s), then the address lookup and the broad category at the same time; the broad search has its own 25 s timeout (`GEOAPIFY_BROAD_TIMEOUT_MS`).
+- Store searches try the specific store categories and, in a parallel request, cafes and fast food first (under 1 s; one request with all of them returned no cafes), then the address lookup and the broad category at the same time; the broad search has its own 25 s timeout (`GEOAPIFY_BROAD_TIMEOUT_MS`).
 - `ROUTING_PREFERENCE = "TRAFFIC_UNAWARE"` keeps Route Matrix on the **Essentials** tier. `"TRAFFIC_AWARE"` is the pricier **Pro** tier; it's a one-line switch in config.ts.
 - `MAX_STOPS_PER_SEARCH = 3` because Google Maps links on mobile browsers allow at most 3 waypoints.
 - Stop search circle: centered on the start-end midpoint, radius = clamp(half the start-to-end distance + 10 km, 15 km, 50 km).

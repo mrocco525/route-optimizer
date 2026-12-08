@@ -463,3 +463,113 @@ describe("stop_times", () => {
     ]);
   });
 });
+
+// ---- Google Places fallback (docs/diagnosis_7brew.md) ----
+
+const HILLIARD = { lat: 40.05462005683614, lng: -83.12404220838317 };
+const ROUND_TRIP = {
+  start: { kind: "coords" as const, ...HILLIARD },
+  end: { kind: "start" as const },
+  stops: ["7 Brew", "ALDI"],
+  keep_order: false,
+};
+const GEO_POLARIS: Place = { id: "geo_polaris", name: "7-Brew", address: "Dillmont Drive, Columbus, OH 43240", location: { lat: 40.1342038, lng: -83.0161536 }, business_status: null };
+const GOOGLE_CEMETERY: Place = { id: "ChIJ_cemetery", name: "7 Brew Coffee", address: "4266 Cemetery Rd, Hilliard, OH 43026, USA", location: { lat: 40.0328255, lng: -83.1304358 }, business_status: "OPERATIONAL", source: "google" };
+const GOOGLE_POLARIS: Place = { ...GEO_POLARIS, id: "ChIJ_polaris", name: "7 Brew Coffee", location: { lat: 40.1341632, lng: -83.0161249 }, source: "google" };
+const ALDIS: Place[] = [
+  { id: "aldi_cemetery", name: "ALDI", address: "4489 Cemetery Road, Hilliard", location: { lat: 40.0308636, lng: -83.1354617 }, business_status: null },
+  { id: "aldi_sawmill", name: "ALDI", address: "4664 Sawmill Road, Columbus", location: { lat: 40.0632449, lng: -83.092292 }, business_status: null },
+];
+
+function thin_provider() {
+  const provider = fake_provider("geoapify");
+  provider.find_branches = async (query: string) => {
+    provider.searched.push(query);
+    return { places: query === "7 Brew" ? [GEO_POLARIS] : query === "ALDI" ? ALDIS : [], path: "address" as const };
+  };
+  return provider;
+}
+
+function fallback_spy(places: Place[], outcome: "used" | "daily_cap" = "used") {
+  const calls: string[] = [];
+  const places_fallback = async (query: string) => {
+    calls.push(query);
+    return outcome === "used" ? { outcome, google_calls: 1, places } : { outcome, google_calls: 0, places: [] };
+  };
+  return { calls, places_fallback };
+}
+
+describe("plan_route Google Places fallback", () => {
+  it("runs the fallback when Geoapify's two branches are both more than 5 mi away", async () => {
+    const geo_high: Place = { id: "geo_high", name: "7 Brew Coffee", address: "North High Street, Columbus, OH 43235", location: { lat: 40.0055822, lng: -83.008993 }, business_status: null };
+    const provider = thin_provider();
+    provider.find_branches = async (query: string) => ({ places: query === "7 Brew" ? [geo_high, GEO_POLARIS] : ALDIS, path: "category" as const });
+    const { calls, places_fallback } = fallback_spy([GOOGLE_CEMETERY]);
+    const { route, stats } = await plan_route(provider, ROUND_TRIP, { ...OPTIONS, places_fallback });
+    expect(calls).toEqual(["7 Brew"]);
+    expect(stats.stops[0].branches_found).toBe(3);
+    expect(route.stops_in_order.find((stop) => stop.query === "7 Brew")!.place_id).toBe("ChIJ_cemetery");
+  });
+
+  it("runs one fallback for the thin stop only, merges and dedupes, and picks the near Google branch", async () => {
+    const { calls, places_fallback } = fallback_spy([GOOGLE_CEMETERY, GOOGLE_POLARIS]);
+    const { route, stats } = await plan_route(thin_provider(), ROUND_TRIP, { ...OPTIONS, places_fallback });
+    expect(calls).toEqual(["7 Brew"]);
+    expect(stats.google_places_calls).toBe(1);
+    expect(stats.stops.map((stop) => stop.fallback)).toEqual(["used", "not_needed"]);
+    // Google's Polaris copy is 3 m from Geoapify's and is dropped.
+    expect(stats.stops[0].branches_found).toBe(2);
+    const brew = route.stops_in_order.find((stop) => stop.query === "7 Brew")!;
+    expect(brew.address).toBe("4266 Cemetery Rd, Hilliard, OH 43026, USA");
+    // A Google branch carries its place ID into the Maps links.
+    expect(brew.place_id).toBe("ChIJ_cemetery");
+    expect(brew.far_nearest_miles).toBeNull();
+    expect(route.attribution).toContainEqual({ label: "Google Maps", url: null });
+  });
+
+  it("doesn't run for kind-of-place stops, with Google as the provider, or on a cache hit", async () => {
+    const google = fallback_spy([GOOGLE_CEMETERY]);
+    await plan_route(fake_provider("google"), REQUEST, { ...OPTIONS, places_fallback: google.places_fallback });
+    expect(google.calls).toEqual([]);
+
+    const branch_cache = create_memory_branch_cache();
+    const describe_location = async () => "4266 Cemetery Road, Hilliard, OH 43026";
+    const first = fallback_spy([GOOGLE_CEMETERY]);
+    await plan_route(thin_provider(), ROUND_TRIP, { ...OPTIONS, branch_cache, describe_location, places_fallback: first.places_fallback });
+    const second = fallback_spy([GOOGLE_CEMETERY]);
+    const { route, stats } = await plan_route(thin_provider(), ROUND_TRIP, { ...OPTIONS, branch_cache, describe_location, places_fallback: second.places_fallback });
+    expect(first.calls).toEqual(["7 Brew"]);
+    expect(second.calls).toEqual([]);
+    expect(stats.stops.map((stop) => stop.path)).toEqual(["cache", "cache"]);
+    // The cached copy has only Google's place ID and coordinates: our store name and a Geoapify address.
+    const brew = route.stops_in_order.find((stop) => stop.query === "7 Brew")!;
+    expect(brew).toMatchObject({ name: "7 Brew", address: "4266 Cemetery Road, Hilliard, OH 43026", place_id: "ChIJ_cemetery" });
+  });
+
+  it("doesn't cache a fallback branch it can't describe without Google's address", async () => {
+    const branch_cache = create_memory_branch_cache();
+    const { places_fallback } = fallback_spy([GOOGLE_CEMETERY]);
+    await plan_route(thin_provider(), ROUND_TRIP, { ...OPTIONS, branch_cache, places_fallback, describe_location: async () => null });
+    const key = { provider: "geoapify" as const, center: HILLIARD, radius_m: 15000 };
+    expect(await branch_cache.get({ ...key, store: "7 Brew" })).toBeNull();
+    expect(await branch_cache.get({ ...key, store: "ALDI" })).toHaveLength(2);
+  });
+
+  it("past the daily cap keeps Geoapify's branch, notes how far it is and caches it for 1 day only", async () => {
+    let now = new Date("2026-12-08T14:22:00Z");
+    const branch_cache = create_memory_branch_cache(() => now);
+    const { places_fallback } = fallback_spy([], "daily_cap");
+    const { route, stats } = await plan_route(thin_provider(), ROUND_TRIP, { ...OPTIONS, branch_cache, places_fallback });
+    expect(stats.stops[0].fallback).toBe("daily_cap");
+    expect(stats.google_places_calls).toBe(0);
+    const brew = route.stops_in_order.find((stop) => stop.query === "7 Brew")!;
+    expect(brew.address).toBe("Dillmont Drive, Columbus, OH 43240");
+    expect(brew.far_nearest_miles).toBe(7.9);
+    expect(route.stops_in_order.find((stop) => stop.query === "ALDI")!.far_nearest_miles).toBeNull();
+    expect(route.attribution).not.toContainEqual({ label: "Google Maps", url: null });
+    const key = { provider: "geoapify" as const, center: HILLIARD, radius_m: 15000 };
+    now = new Date("2026-12-09T15:00:00Z");
+    expect(await branch_cache.get({ ...key, store: "7 Brew" })).toBeNull();
+    expect(await branch_cache.get({ ...key, store: "ALDI" })).toHaveLength(2);
+  });
+});

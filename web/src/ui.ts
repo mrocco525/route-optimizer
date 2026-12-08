@@ -377,6 +377,11 @@ export interface ResultOptions {
   on_save_trip: (name: string) => void;
 }
 
+/** "Closest we found is 7.9 mi away": the stop's nearest branch is far from the route. */
+export function far_note(miles: number): string {
+  return `Closest we found is ${miles.toFixed(1)} mi away`;
+}
+
 function lock_badge(stop: StopInOrder): HTMLElement | null {
   if (!stop.locked) {
     return null;
@@ -548,6 +553,9 @@ export function render_result(card: HTMLElement, result: RouteResult, options: R
       meta.append(create_element("span", `result_stop_hours hours_${stop.hours.status}`, stop.hours.note));
     }
     item.append(meta);
+    if (typeof stop.far_nearest_miles === "number") {
+      item.append(create_element("span", "result_stop_far", far_note(stop.far_nearest_miles)));
+    }
     if (stop.category_label) {
       item.append(create_element("span", "result_stop_query", stop.category_label));
     } else if (!loose_key(stop.name).startsWith(loose_key(stop.query))) {
