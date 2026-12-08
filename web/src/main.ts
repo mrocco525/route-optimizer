@@ -1,6 +1,6 @@
 // App entry: wires the form, sign-in and the find_best_route call together.
 
-import "@fontsource-variable/overpass";
+import "@fontsource-variable/familjen-grotesk";
 import "./styles.css";
 import type { User } from "firebase/auth";
 import {

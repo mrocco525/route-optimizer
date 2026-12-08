@@ -496,12 +496,14 @@ export function render_result(card: HTMLElement, result: RouteResult, options: R
     alternative ? `With ${alternative.name} on ${alternative.address.split(",")[0]}` : "Fastest route",
   );
 
+  // The total is the big number; when you're done and how far you drive sit beside it.
   const totals = create_element("p", "result_totals");
-  totals.append(
-    create_element("span", "result_minutes", format_drive_time(view.total_minutes, view.timing_source)),
+  const side = create_element("span", "result_side");
+  side.append(
+    create_element("span", "result_finish", finish_line(times.finish_ms, options.now_ms, options.round_trip)),
     create_element("span", "result_miles", format_miles(view.total_miles)),
   );
-  const finish = create_element("p", "result_finish", finish_line(times.finish_ms, options.now_ms, options.round_trip));
+  totals.append(create_element("span", "result_minutes", format_drive_time(view.total_minutes, view.timing_source)), side);
 
   const banner = alternative ? create_element("div", "swap_banner") : null;
   if (banner && alternative) {
@@ -601,7 +603,7 @@ export function render_result(card: HTMLElement, result: RouteResult, options: R
   const attribution = render_attribution(shown);
 
   card.replaceChildren(
-    ...[heading, totals, finish, banner, map, route, actions, ...attribution].filter((node): node is HTMLElement => node !== null),
+    ...[heading, totals, banner, map, route, actions, ...attribution].filter((node): node is HTMLElement => node !== null),
   );
   card.hidden = false;
 }

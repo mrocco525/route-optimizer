@@ -1,57 +1,50 @@
 /* Route Optimizer: mobile first, plain CSS.
  *
- * One idea carries the design: the route line. The planner is a single vertical line from
- * Start (ring) through the stops (numbered dots) to End (square), and the result redraws the
- * same line with each drive time on the segment it belongs to. Overpass, drawn from the US
- * highway sign alphabet, sets the type; road-marking yellow appears only on locked stops.
+ * One idea carries the design: the trip is a transit line. A thick red line runs from the start
+ * ring through each stop to the end, in the planner and again in the result with each drive time
+ * on its stretch. Red means only "your route"; everything else is ink on white. Familjen Grotesk
+ * sets the type. See docs/superpowers/specs/2026-12-08-ui-redesign-design.md.
  */
 
 :root {
   color-scheme: light dark;
-  --paper: #f3f6f5;
+  --paper: #ffffff;
   --surface: #ffffff;
-  --ink: #16201f;
-  --muted: #5a6b68;
-  --rule: #d3dcda;
-  --field: #eef2f1;
-  --route: #0e7c6f;
-  --route_hover: #0a6359;
-  --route_soft: #e2f1ee;
-  --on_route: #ffffff;
-  --marking: #b07a00;
-  --marking_soft: #fcefc7;
-  --focus: #2563eb;
-  --error_bg: #fdecec;
-  --error_text: #8a1c1c;
-  --info_bg: #e6eefc;
-  --info_text: #1e3a8a;
+  --ink: #18181b;
+  --ink_hover: #000000;
+  --muted: #71717a;
+  --rule: #e4e4e7;
+  --field: #f4f4f5;
+  --line: #d62839;
+  --line_hover: #b71f30;
+  --on_line: #ffffff;
+  --lock: #b45309;
+  --error: #b42318;
+  --focus: #18181b;
   --attribution: #5e5e5e;
-  --font: "Overpass Variable", "Overpass", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font: "Familjen Grotesk Variable", "Familjen Grotesk", system-ui, sans-serif;
   --tap: 44px;
   --gutter: 16px;
   --spine_x: 22px;
-  --node: 28px;
+  --node: 30px;
+  --radius: 8px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #0f1615;
-    --surface: #172120;
-    --ink: #e4ecea;
-    --muted: #97a9a5;
-    --rule: #2a3734;
-    --field: #1f2b29;
-    --route: #34c3b0;
-    --route_hover: #62d6c6;
-    --route_soft: #1b3330;
-    --on_route: #062421;
-    --marking: #f2c14e;
-    --marking_soft: #3a3013;
-    --focus: #93c5fd;
-    --error_bg: #3b1515;
-    --error_text: #fecaca;
-    --info_bg: #172a4d;
-    --info_text: #c7d7fe;
+    --paper: #141416;
+    --surface: #1b1b1e;
+    --ink: #f4f4f5;
+    --ink_hover: #ffffff;
+    --muted: #a1a1aa;
+    --rule: #2e2e33;
+    --field: #1f1f23;
+    --line: #ff4f5e;
+    --line_hover: #ff6b78;
+    --on_line: #1a0306;
+    --lock: #f5b544;
+    --error: #ff8a80;
+    --focus: #f4f4f5;
     --attribution: #ffffff;
   }
 }
@@ -110,10 +103,10 @@ select {
 
 .app_title {
   margin: 0;
-  font-size: 1.3rem;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-  color: var(--route);
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink);
 }
 
 .account_box {
@@ -130,12 +123,8 @@ select {
 
 .usage_pill {
   margin: 0;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: var(--route_soft);
-  color: var(--route);
-  font-size: 0.85rem;
-  font-weight: 700;
+  color: var(--muted);
+  font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -190,11 +179,8 @@ select {
 
 .route_card,
 .result_card {
-  background: var(--surface);
-  border-radius: 20px;
-  padding: 18px var(--gutter) 8px;
-  box-shadow: 0 1px 0 var(--rule);
   min-width: 0;
+  padding: 6px 4px 4px;
 }
 
 /* ---- The route line ---- */
@@ -211,13 +197,12 @@ select {
 .route_spine::before {
   content: "";
   position: absolute;
-  left: calc(var(--spine_x) - 1.5px);
+  left: calc(var(--spine_x) - 3px);
   top: 40px;
   bottom: 62px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--route);
-  opacity: 0.35;
+  width: 6px;
+  border-radius: 3px;
+  background: var(--line);
 }
 
 .spine_block {
@@ -238,34 +223,33 @@ select {
   justify-content: center;
   border-radius: 50%;
   font-size: 0.85rem;
-  font-weight: 800;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   z-index: 1;
 }
 
 .node_start {
   top: 34px;
-  background: var(--surface);
-  border: 4px solid var(--route);
+  background: var(--paper);
+  border: 5px solid var(--line);
 }
 
 .node_end {
   top: 34px;
-  border-radius: 6px;
-  background: var(--route);
+  background: var(--ink);
   transform: scale(0.8);
 }
 
 .node_add {
   top: 8px;
-  background: var(--surface);
-  border: 2px dashed var(--rule);
-  transform: scale(0.7);
+  background: var(--paper);
+  border: 2px dashed var(--muted);
+  transform: scale(0.6);
 }
 
 .field_label {
   font-size: 0.85rem;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--muted);
 }
 
@@ -282,8 +266,8 @@ select {
   min-width: 0;
   min-height: 48px;
   padding: 12px 14px;
-  border: 1.5px solid transparent;
-  border-radius: 12px;
+  border: 2px solid transparent;
+  border-radius: var(--radius);
   background: var(--field);
   font-size: 1rem;
   appearance: none;
@@ -296,8 +280,8 @@ select {
 
 .text_input:focus {
   outline: none;
-  border-color: var(--route);
-  background: var(--surface);
+  border-color: var(--ink);
+  background: var(--paper);
 }
 
 .icon_button {
@@ -308,7 +292,7 @@ select {
   align-items: center;
   justify-content: center;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--muted);
   cursor: pointer;
@@ -329,13 +313,13 @@ select {
 .locate_button {
   min-width: 48px;
   min-height: 48px;
-  background: var(--route_soft);
-  color: var(--route);
+  background: var(--field);
+  color: var(--ink);
 }
 
 .locate_button[aria-pressed="true"] {
-  background: var(--route);
-  color: var(--on_route);
+  background: var(--ink);
+  color: var(--paper);
 }
 
 .location_status {
@@ -344,8 +328,8 @@ select {
   align-items: center;
   gap: 0 8px;
   font-size: 0.85rem;
-  color: var(--route);
-  font-weight: 600;
+  color: var(--ink);
+  font-weight: 500;
 }
 
 /* ---- Stops on the line ---- */
@@ -368,13 +352,15 @@ select {
 }
 
 .stop_row .spine_node {
-  top: 10px;
-  background: var(--route);
-  color: var(--on_route);
+  top: 9px;
+  background: var(--paper);
+  border: 5px solid var(--line);
+  color: var(--ink);
+  font-size: 0.8rem;
 }
 
 .stop_row[data-locked="true"] .spine_node {
-  box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--marking);
+  border-color: var(--lock);
 }
 
 .stop_input {
@@ -393,17 +379,17 @@ select {
   min-width: 64px;
   padding: 0 6px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--muted);
   font-size: 0.9rem;
-  font-weight: 700;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .position_select[data-locked="true"] {
-  background: var(--marking_soft);
-  color: var(--marking);
+  color: var(--lock);
+  font-weight: 700;
 }
 
 /* At the stop limit the add button hides; its marker goes with it. */
@@ -417,7 +403,7 @@ select {
   padding: 0 4px;
   border: 0;
   background: transparent;
-  color: var(--route);
+  color: var(--line);
   font-weight: 700;
   cursor: pointer;
 }
@@ -455,16 +441,16 @@ select {
   min-height: 48px;
   padding: 0 14px;
   border: 0;
-  border-radius: 12px;
-  background: var(--route_soft);
-  color: var(--route);
-  font-weight: 700;
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--ink);
+  font-weight: 500;
   cursor: pointer;
 }
 
 .chip_button[aria-pressed="true"] {
-  background: var(--route);
-  color: var(--on_route);
+  background: var(--ink);
+  color: var(--paper);
 }
 
 .checkbox_row {
@@ -480,7 +466,7 @@ select {
   width: 20px;
   height: 20px;
   margin: 0;
-  accent-color: var(--route);
+  accent-color: var(--ink);
 }
 
 .link_button {
@@ -488,8 +474,8 @@ select {
   padding: 0 4px;
   border: 0;
   background: none;
-  color: var(--route);
-  font-weight: 600;
+  color: var(--ink);
+  font-weight: 500;
   font-size: 0.9rem;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -516,7 +502,7 @@ select {
 }
 
 .toggle_label {
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .hint {
@@ -555,7 +541,7 @@ select {
 }
 
 .toggle_input:checked + .toggle_track {
-  background: var(--route);
+  background: var(--ink);
 }
 
 .toggle_input:checked + .toggle_track .toggle_thumb {
@@ -578,23 +564,32 @@ select {
   gap: 10px;
   padding: 0 20px;
   border: 0;
-  border-radius: 16px;
-  background: var(--route);
-  color: var(--on_route);
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--paper);
   font-size: 1.05rem;
-  font-weight: 800;
+  font-weight: 700;
   text-decoration: none;
   cursor: pointer;
   touch-action: manipulation;
 }
 
 .primary_button:hover:not(:disabled) {
-  background: var(--route_hover);
+  background: var(--ink_hover);
 }
 
 .primary_button:disabled {
   opacity: 0.75;
   cursor: progress;
+}
+
+.maps_button {
+  background: var(--line);
+  color: var(--on_line);
+}
+
+.maps_button:hover:not(:disabled) {
+  background: var(--line_hover);
 }
 
 .secondary_button {
@@ -605,9 +600,9 @@ select {
   justify-content: center;
   padding: 0 14px;
   border: 0;
-  border-radius: 14px;
-  background: var(--route_soft);
-  color: var(--route);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--ink);
   font-weight: 700;
   text-decoration: none;
   cursor: pointer;
@@ -619,9 +614,9 @@ select {
   align-items: center;
   gap: 8px;
   padding: 0 14px;
-  border: 1px solid var(--rule);
-  border-radius: 999px;
-  background: var(--surface);
+  border: 1.5px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper);
   color: var(--ink);
   font-weight: 700;
   cursor: pointer;
@@ -679,16 +674,15 @@ select {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--error_bg);
-  color: var(--error_text);
+  gap: 8px;
+  padding: 4px 0 4px 14px;
+  border-left: 4px solid var(--error);
+  color: var(--error);
 }
 
 .message_box[data-tone="info"] {
-  background: var(--info_bg);
-  color: var(--info_text);
+  border-left-color: var(--ink);
+  color: var(--ink);
 }
 
 .message_box p {
@@ -702,32 +696,39 @@ select {
 }
 
 .result_title {
-  margin: 0;
-  font-size: 0.95rem;
-  font-weight: 700;
+  margin: 0 0 6px;
+  font-size: 1rem;
+  font-weight: 500;
   color: var(--muted);
 }
 
 .result_totals {
   display: flex;
-  align-items: baseline;
+  align-items: flex-end;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  margin: 2px 0 14px;
+  gap: 6px 14px;
+  margin: 0 0 22px;
 }
 
 .result_minutes {
-  font-size: 2.6rem;
-  font-weight: 800;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
-  color: var(--route);
+  font-size: clamp(56px, 18vw, 80px);
+  font-weight: 700;
+  line-height: 0.85;
+  letter-spacing: -0.035em;
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.result_side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 4px;
 }
 
 .result_miles {
-  font-size: 1.1rem;
-  font-weight: 700;
+  font-size: 0.95rem;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -742,12 +743,12 @@ select {
 .result_route::before {
   content: "";
   position: absolute;
-  left: calc(var(--spine_x) - 1.5px);
+  left: calc(var(--spine_x) - 4px);
   top: 12px;
   bottom: 12px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--route);
+  width: 8px;
+  border-radius: 4px;
+  background: var(--line);
   transform-origin: top;
   animation: draw_route 0.7s ease-out both;
 }
@@ -776,27 +777,27 @@ select {
 }
 
 .result_point_label {
-  font-weight: 600;
-  color: var(--muted);
+  font-weight: 700;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 
 .result_start .spine_node {
-  width: 20px;
-  height: 20px;
-  top: 4px;
-  left: calc(var(--spine_x) * -2 + var(--spine_x) - 10px);
-  background: var(--surface);
-  border: 4px solid var(--route);
+  width: 26px;
+  height: 26px;
+  top: 1px;
+  left: calc(var(--spine_x) * -2 + var(--spine_x) - 13px);
+  background: var(--paper);
+  border: 6px solid var(--line);
 }
 
 .result_end .spine_node {
-  width: 18px;
-  height: 18px;
-  top: 5px;
-  left: calc(var(--spine_x) * -2 + var(--spine_x) - 9px);
-  border-radius: 4px;
-  background: var(--route);
+  width: 26px;
+  height: 26px;
+  top: 1px;
+  left: calc(var(--spine_x) * -2 + var(--spine_x) - 13px);
+  background: var(--paper);
+  border: 6px solid var(--ink);
 }
 
 .result_stop {
@@ -807,12 +808,17 @@ select {
 }
 
 .result_stop .spine_node {
-  background: var(--route);
-  color: var(--on_route);
+  width: 34px;
+  height: 34px;
+  left: calc(var(--spine_x) * -2 + var(--spine_x) - 17px);
+  background: var(--paper);
+  border: 6px solid var(--line);
+  color: var(--ink);
+  font-size: 0.8rem;
 }
 
 .result_stop[data-locked="true"] .spine_node {
-  box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--marking);
+  border-color: var(--lock);
 }
 
 .result_stop_name_line {
@@ -823,18 +829,16 @@ select {
 }
 
 .result_stop_name {
-  font-size: 1.1rem;
-  font-weight: 800;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
 }
 
 .result_stop_lock {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--marking_soft);
-  color: var(--marking);
-  font-size: 0.75rem;
-  font-weight: 800;
+  color: var(--lock);
+  font-size: 0.85rem;
+  font-weight: 700;
 }
 
 .result_stop_address {
@@ -851,8 +855,9 @@ select {
 
 /* The nearest branch found is more than 5 miles from the route's center. */
 .result_stop_far {
-  color: var(--marking);
-  font-size: 0.8rem;
+  color: var(--lock);
+  font-size: 0.85rem;
+  font-weight: 500;
 }
 
 /* A drive between two places: the time sits on the line. */
@@ -860,11 +865,11 @@ select {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 10px 0;
+  padding: 12px 0;
 }
 
 .result_leg_time {
-  font-weight: 800;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
@@ -889,8 +894,8 @@ select {
   margin: 0;
   text-align: center;
   font-size: 0.9rem;
-  color: var(--route);
-  font-weight: 600;
+  color: var(--ink);
+  font-weight: 500;
 }
 
 /* Required attribution: visible, one line where it fits, never hidden. */
@@ -966,11 +971,12 @@ select {
   max-height: 300px;
   overflow-y: auto;
   margin: 0;
-  padding: 6px;
+  padding: 4px;
   list-style: none;
-  border-radius: 14px;
+  border: 1.5px solid var(--rule);
+  border-radius: 10px;
   background: var(--surface);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--rule);
+  box-shadow: 0 12px 28px rgba(24, 24, 27, 0.12);
 }
 
 .suggestion {
@@ -980,17 +986,17 @@ select {
   gap: 10px;
   min-height: var(--tap);
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
 .suggestion[aria-selected="true"],
 .suggestion:hover {
-  background: var(--route_soft);
+  background: var(--field);
 }
 
 .suggestion_label {
-  font-weight: 700;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -1001,7 +1007,7 @@ select {
 }
 
 .suggestion_category .suggestion_label {
-  color: var(--route);
+  font-weight: 700;
 }
 
 @media (max-width: 379px) {
@@ -1021,7 +1027,7 @@ select {
 .saved_trips_title {
   margin: 0 4px;
   font-size: 0.85rem;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--muted);
 }
 
@@ -1039,9 +1045,9 @@ select {
   flex: none;
   display: flex;
   align-items: center;
-  border-radius: 999px;
-  background: var(--surface);
-  box-shadow: 0 1px 0 var(--rule);
+  border: 1.5px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
 }
 
 .saved_trip_load {
@@ -1058,7 +1064,7 @@ select {
 }
 
 .saved_trip_remove {
-  border-radius: 999px;
+  border-radius: 6px;
 }
 
 /* ---- Round trip and trip settings ---- */
@@ -1069,10 +1075,10 @@ select {
   display: flex;
   align-items: center;
   padding: 0 14px;
-  border-radius: 12px;
-  background: var(--route_soft);
-  color: var(--route);
-  font-weight: 700;
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--ink);
+  font-weight: 500;
 }
 
 .small_chip {
@@ -1096,8 +1102,10 @@ select {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
-  padding: 8px 0 6px;
+  margin-top: 6px;
+  padding: 8px 0;
   border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
 }
 
 .setting {
@@ -1108,7 +1116,7 @@ select {
 
 .setting_label {
   font-size: 0.9rem;
-  font-weight: 700;
+  font-weight: 500;
   color: var(--muted);
 }
 
@@ -1116,7 +1124,7 @@ select {
   min-height: var(--tap);
   padding: 0 8px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--field);
   color: var(--ink);
   font-weight: 700;
@@ -1130,15 +1138,16 @@ select {
 /* ---- Result extras ---- */
 
 .result_finish {
-  margin: -8px 0 12px;
+  font-size: 1.1rem;
   font-weight: 700;
   color: var(--ink);
 }
 
 .result_map {
   position: relative;
-  margin: 0 calc(var(--gutter) * -1) 16px;
+  margin: 0 0 22px;
   aspect-ratio: 2 / 1;
+  border-radius: var(--radius);
   background: var(--field);
   overflow: hidden;
 }
@@ -1188,26 +1197,26 @@ select {
 }
 
 .hours_closes_soon {
-  color: var(--marking);
+  color: var(--lock);
   font-weight: 700;
 }
 
 .hours_closed {
-  color: var(--error_text);
+  color: var(--error);
   font-weight: 700;
 }
 
 .swap_button {
   align-self: flex-start;
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   min-height: var(--tap);
   max-width: 100%;
-  margin-top: 4px;
-  padding: 0 12px;
-  border: 1px dashed var(--rule);
-  border-radius: 12px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1.5px solid var(--rule);
+  border-radius: var(--radius);
   background: transparent;
   text-align: left;
   cursor: pointer;
@@ -1222,7 +1231,7 @@ select {
 .swap_delta {
   flex: none;
   font-size: 0.85rem;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--muted);
 }
 
@@ -1231,10 +1240,10 @@ select {
   flex-wrap: wrap;
   align-items: center;
   gap: 0 8px;
-  margin: 0 0 12px;
+  margin: 0 0 16px;
   padding: 6px 12px;
-  border-radius: 12px;
-  background: var(--marking_soft);
+  border: 1.5px solid var(--rule);
+  border-radius: var(--radius);
   font-size: 0.9rem;
 }
 
@@ -1289,14 +1298,14 @@ select {
 .stops_list.reordering .stop_row.dragging {
   z-index: 10;
   transition: none;
-  border-radius: 14px;
-  background: var(--surface);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: 0 8px 24px rgba(24, 24, 27, 0.18);
 }
 
 .stops_list.reordering .stop_row.dragging .drag_handle {
   cursor: grabbing;
-  color: var(--route);
+  color: var(--ink);
 }
 
 @media (prefers-reduced-motion: reduce) {
