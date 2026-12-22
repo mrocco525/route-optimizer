@@ -7,7 +7,7 @@ import type { AlternativeRoute, RouteResult, RouteView, StopInOrder, UsageSummar
 import type { SavedTrip } from "./saved_trips";
 import type { Suggestion } from "./store_suggestions";
 import { finish_line, format_time, type TripTimes } from "./trip_times";
-import type { StopDetail, StopKind } from "./planner_state";
+import { new_stop_detail, type StopDetail, type StopKind } from "./planner_state";
 import { STOP_POSITION_LABELS, type StopPosition } from "./stop_positions";
 
 export const MAX_STOPS = 3;
@@ -289,8 +289,9 @@ export function render_stops(
     ...stops.map((value, index) => {
       const item = create_element("li", "stop_row");
       const position = options.positions[index] ?? "any";
-      const detail = options.details[index];
-      const is_address = detail?.kind === "address";
+      // Every stop gets the same controls; a stop without a detail yet is a fresh Store stop.
+      const detail = options.details[index] ?? new_stop_detail();
+      const is_address = detail.kind === "address";
       item.dataset.locked = String(options.keep_order || position !== "any");
       item.dataset.kind = is_address ? "address" : "store";
       const number = create_element("span", "stop_number spine_node", String(index + 1));
@@ -309,7 +310,7 @@ export function render_stops(
             ? "Another store, like Kohl's"
             : "Another store";
       input.setAttribute("aria-label", `Stop ${index + 1}${is_address ? ", address" : ""}`);
-      if (detail?.error) {
+      if (detail.error) {
         input.setAttribute("aria-invalid", "true");
         input.setAttribute("aria-describedby", `stop_error_${index}`);
       }

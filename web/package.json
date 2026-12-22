@@ -19,6 +19,7 @@
     "firebase": "^13.4.0"
   },
   "devDependencies": {
+    "happy-dom": "^21.0.4",
     "playwright": "^1.65.2",
     "sharp": "^0.35.6",
     "typescript": "^7.0.2",

@@ -44,6 +44,7 @@ import {
 } from "./ui";
 import { get_precise_fix, LocationFailure, type Fix } from "./location";
 import {
+  add_blank_stop,
   clean_form,
   clean_stop_details,
   empty_form,
@@ -880,8 +881,7 @@ sign_out_button.addEventListener("click", () => {
 
 add_stop_button.addEventListener("click", () => {
   if (stops.length < MAX_STOPS) {
-    stops.push("");
-    stop_positions.push("any");
+    ({ stops, stop_positions, stop_details } = add_blank_stop(stops, stop_positions, stop_details));
     refresh_stops(stops.length - 1);
   }
 });

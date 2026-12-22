@@ -49,6 +49,23 @@ export function new_stop_detail(): StopDetail {
   return { kind: "store", picked: null, auto_switched: false, kind_chosen: false, choices: [], error: null };
 }
 
+/**
+ * One more blank stop at the end. Stops, locks and details always grow together, so every stop
+ * has its own detail (a stop without one couldn't be made an address).
+ */
+export function add_blank_stop(
+  stops: readonly string[],
+  stop_positions: readonly StopPosition[],
+  stop_details: readonly StopDetail[],
+): { stops: string[]; stop_positions: StopPosition[]; stop_details: StopDetail[] } {
+  const count = stops.length + 1;
+  return {
+    stops: [...stops, ""],
+    stop_positions: clean_stop_positions([...stop_positions, "any"], count),
+    stop_details: [...Array.from({ length: stops.length }, (_, index) => stop_details[index] ?? new_stop_detail()), new_stop_detail()],
+  };
+}
+
 /** A fresh page: no start, one blank Store stop, no end, default settings. */
 export function empty_form(): FormSnapshot {
   return {
