@@ -4,10 +4,18 @@ Plan the fastest way to run your errands. Enter where you start, where you end a
 
 **Live app:** https://route-optimizer-32d15.web.app
 
-<p>
-  <img src="docs/form.png" alt="Planner with a start, three stops (two stores and an address) and the search running" width="58%">
-  <img src="docs/route.png" alt="Result: 47 minute route on a map, arrival time at each stop, and the Open in Google Maps button" width="38%">
-</p>
+<table>
+  <tr>
+    <td valign="top" align="center">
+      <img src="docs/form.png" alt="Planner with a start, three stops (two stores and an address) and the search running" width="420"><br>
+      Enter stores or addresses
+    </td>
+    <td valign="top" align="center">
+      <img src="docs/route.png" alt="Result: 47 minute route on a map, arrival time at each stop, and the Open in Google Maps button" width="260"><br>
+      Get the fastest branches and order
+    </td>
+  </tr>
+</table>
 
 ## What it does
 
