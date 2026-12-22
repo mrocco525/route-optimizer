@@ -23,6 +23,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Server-only: each user's address lookups today.
+    match /autocomplete_usage/{uid} {
+      allow read, write: if false;
+    }
+
     // Everything else, including app_usage, is closed to clients.
     match /{document=**} {
       allow read, write: if false;

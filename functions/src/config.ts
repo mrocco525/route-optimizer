@@ -137,6 +137,29 @@ export const GEOAPIFY_REVERSE_GEOCODE_URL = "https://api.geoapify.com/v1/geocode
  */
 export const REVERSE_GEOCODE_DAILY_CAP = 500;
 
+// ---- Address autocomplete (Address stops, start and end) ----
+//
+// Geoapify /v1/geocode/autocomplete and, for an address typed but never picked, one
+// /v1/geocode/search at search time. 1 credit per request either way. They don't count as
+// searches; each user and the whole app are capped per UTC day instead.
+
+export const GEOAPIFY_AUTOCOMPLETE_URL = "https://api.geoapify.com/v1/geocode/autocomplete";
+/** Suggestions shown under an address field. */
+export const AUTOCOMPLETE_LIMIT = 5;
+/** Matches offered when a typed, unpicked address has more than one. */
+export const ADDRESS_CHOICES_LIMIT = 3;
+/** Autocomplete starts after this many characters (the app waits for them too). */
+export const AUTOCOMPLETE_MIN_CHARS = 3;
+/** A geocode result at or above this Geoapify rank.confidence counts as a good match. */
+export const GOOD_MATCH_CONFIDENCE = 0.8;
+/** Address lookups per user per UTC day. Past it the dropdown stays empty. */
+export const AUTOCOMPLETE_PER_USER_DAILY_CAP = 300;
+/**
+ * Address lookups per UTC day for the whole app. The Geoapify free plan has 3,000 credits a day
+ * shared with searches (about 41 each), so lookups get at most half of it.
+ */
+export const AUTOCOMPLETE_DAILY_CAP = 1500;
+
 // ---- Route map and arrival times ----
 
 export const GEOAPIFY_ROUTING_URL = "https://api.geoapify.com/v1/routing";

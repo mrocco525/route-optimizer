@@ -5,8 +5,16 @@ import { getFirestore } from "firebase-admin/firestore";
 import { logger } from "firebase-functions";
 import { defineBoolean, defineInt, defineSecret, defineString } from "firebase-functions/params";
 import { HttpsError, onCall, type CallableRequest } from "firebase-functions/v2/https";
+import {
+  autocomplete_suggestions,
+  match_typed_address,
+  type AddressMatch,
+  type AddressSuggestion,
+} from "./address_autocomplete";
 import { create_firestore_branch_cache } from "./branch_cache";
 import {
+  AUTOCOMPLETE_DAILY_CAP,
+  AUTOCOMPLETE_PER_USER_DAILY_CAP,
   DEFAULT_GEOAPIFY_TIME_FACTOR,
   DEFAULT_GOOGLE_PLACES_FALLBACK_PER_DAY,
   DEFAULT_GOOGLE_TIMING,
@@ -32,9 +40,16 @@ import {
   create_firestore_timing_counter,
   get_usage_summary,
   refund_search,
+  reserve_autocomplete_call,
   reserve_search,
 } from "./usage_limits";
-import { validate_lat_lng, validate_map_points, validate_route_request, ValidationError } from "./validation";
+import {
+  validate_autocomplete_request,
+  validate_lat_lng,
+  validate_map_points,
+  validate_route_request,
+  ValidationError,
+} from "./validation";
 
 initializeApp();
 
@@ -290,6 +305,70 @@ export const route_map = onCall(
         throw new HttpsError("unavailable", "Couldn't draw the map.");
       }
       logger.error("Unexpected error in route_map", { error: error instanceof Error ? error.stack : String(error) });
+      throw new HttpsError("internal", "Something went wrong. Please try again.");
+    }
+  },
+);
+
+/** What autocomplete_address returns. `limited` is set when today's lookups are used up. */
+export type AutocompleteResponse =
+  | { mode: "suggest"; suggestions: AddressSuggestion[]; limited: boolean }
+  | { mode: "match"; match: AddressMatch | null; limited: boolean };
+
+/**
+ * Address suggestions for Address stops, the start and the end: Geoapify Autocomplete through the
+ * server so the key never reaches the browser. mode "match" geocodes a typed address the user
+ * never picked, once, at search time. Signed-in users only; capped per user and for the whole app
+ * per UTC day (AUTOCOMPLETE_PER_USER_DAILY_CAP, AUTOCOMPLETE_DAILY_CAP). Not counted as a search.
+ * Typed text isn't logged.
+ */
+export const autocomplete_address = onCall(
+  {
+    region: REGION,
+    secrets: [GEOAPIFY_API_KEY],
+    timeoutSeconds: 20,
+    memory: "256MiB",
+    maxInstances: 10,
+  },
+  async (request): Promise<AutocompleteResponse> => {
+    const uid = require_google_user(request);
+    let lookup;
+    try {
+      lookup = validate_autocomplete_request(request.data);
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        throw new HttpsError("invalid-argument", error.message);
+      }
+      throw error;
+    }
+    const reservation = await reserve_autocomplete_call(
+      getFirestore(),
+      uid,
+      AUTOCOMPLETE_PER_USER_DAILY_CAP,
+      AUTOCOMPLETE_DAILY_CAP,
+    );
+    if (reservation !== "ok") {
+      logger.info("Address lookup capped", { reason: reservation });
+      return lookup.mode === "match"
+        ? { mode: "match", match: null, limited: true }
+        : { mode: "suggest", suggestions: [], limited: true };
+    }
+    try {
+      if (lookup.mode === "match") {
+        return { mode: "match", match: await match_typed_address(GEOAPIFY_API_KEY.value(), lookup.text, lookup.bias), limited: false };
+      }
+      return {
+        mode: "suggest",
+        suggestions: await autocomplete_suggestions(GEOAPIFY_API_KEY.value(), lookup.text, lookup.bias),
+        limited: false,
+      };
+    } catch (error) {
+      if (error instanceof MapApiError) {
+        throw new HttpsError("unavailable", "Couldn't look up addresses right now. Try again.");
+      }
+      logger.error("Unexpected error in autocomplete_address", {
+        error: error instanceof Error ? error.stack : String(error),
+      });
       throw new HttpsError("internal", "Something went wrong. Please try again.");
     }
   },

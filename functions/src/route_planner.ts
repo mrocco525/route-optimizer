@@ -32,6 +32,7 @@ import type {
   AlternativeRoute,
   AttributionItem,
   Departure,
+  FixedPlace,
   LatLng,
   LegCost,
   Place,
@@ -51,7 +52,8 @@ export type PlannedRoute = Omit<RouteResult, "searches_left" | "resets_on" | "fr
 export interface StopSearchStats {
   stop: string;
   store_search_ms: number;
-  path: BranchSearchPath | "cache";
+  /** "fixed": an Address stop, which is never searched. */
+  path: BranchSearchPath | "cache" | "fixed";
   branches_found: number;
   /** The provider's time per step (Geoapify: category, address, broad). Absent on a cache hit. */
   steps?: BranchSearchStep[];
@@ -178,6 +180,17 @@ export async function cacheable_places(
   return described.every((place): place is Place => place !== null) ? described : null;
 }
 
+/** The one place an Address stop can be. Its ID is only used inside this search. */
+export function fixed_stop_place(place: FixedPlace, stop_index: number): Place {
+  return {
+    id: `fixed_${stop_index}`,
+    name: place.label,
+    address: place.address,
+    location: { lat: place.lat, lng: place.lng },
+    business_status: null,
+  };
+}
+
 /** Miles from the center to the nearest place, rounded to 0.1, when it is past FAR_BRANCH_NOTE_MILES. */
 export function far_nearest_miles(places: Place[], center: LatLng): number | null {
   const distances = places.flatMap((place) => (place.location ? [haversine_meters(center, place.location)] : []));
@@ -259,7 +272,9 @@ async function plan_route_inner(
 ): Promise<PlannedRoute> {
   const { start, end, stops, keep_order } = route_request;
   const positions: StopPosition[] = stops.map((_, index) => route_request.stop_positions?.[index] ?? "any");
-  const categories = stops.map((stop) => find_stop_category(stop));
+  // An Address stop is one picked location: no store search, no category, no cache.
+  const fixed_places: (FixedPlace | null)[] = stops.map((_, index) => route_request.stop_places?.[index] ?? null);
+  const categories = stops.map((stop, index) => (fixed_places[index] ? null : find_stop_category(stop)));
   const departure: Departure = route_request.departure ?? {
     epoch_ms: (options.now ?? Date.now)(),
     time_zone: DEFAULT_TIME_ZONE,
@@ -271,12 +286,13 @@ async function plan_route_inner(
   // A round trip ends at the start, so its end needs no lookup. The stop searches can't start yet:
   // their search circle comes from these two locations.
   const geocode_started = clock();
-  const gps_start: LatLng | null = start.kind === "coords" ? { lat: start.lat, lng: start.lng } : null;
+  // A picked start or end already has its coordinates and is treated like a GPS fix.
+  const gps_start: LatLng | null = start.kind === "coords" || start.kind === "place" ? { lat: start.lat, lng: start.lng } : null;
   const [start_place, end_place] = await Promise.all([
     start.kind === "text" ? provider.geocode(start.text, null) : Promise.resolve(null),
     end.kind === "text"
       ? provider.geocode(end.text, gps_start)
-      : end.kind === "start" || provider.has_google_place_ids
+      : end.kind === "start" || end.kind === "place" || provider.has_google_place_ids
         ? Promise.resolve(null)
         : // A saved home from a provider without Google place IDs is found again by its label.
           provider.geocode(end.label, gps_start),
@@ -298,7 +314,12 @@ async function plan_route_inner(
     throw new HttpsError("not-found", "Couldn't find your saved home. Type the end address instead.");
   }
   // A saved Google home (place_id) has no coordinates; the search then centers on the start.
-  const end_location = end.kind === "start" ? start_location : (end_place?.location ?? null);
+  const end_location =
+    end.kind === "start"
+      ? start_location
+      : end.kind === "place"
+        ? { lat: end.lat, lng: end.lng }
+        : (end_place?.location ?? null);
 
   // Step 5: find branches for every stop at the same time (cache first), then keep the smallest
   // detours. A kind of place ("Any gas station") is searched by category instead of by name.
@@ -310,6 +331,11 @@ async function plan_route_inner(
   const cache = provider.can_cache_branches ? (options.branch_cache ?? null) : null;
 
   const find_stop = async (stop: string, stop_index: number): Promise<Place[]> => {
+    const fixed = fixed_places[stop_index];
+    if (fixed) {
+      stats.stops[stop_index] = { stop, store_search_ms: 0, path: "fixed", branches_found: 1, fallback: null, fallback_ms: null };
+      return [fixed_stop_place(fixed, stop_index)];
+    }
     const search_started = clock();
     const category = categories[stop_index];
     // "kohls" is searched as "Kohl's" (store_aliases.ts); unknown names go as typed.
@@ -368,7 +394,10 @@ async function plan_route_inner(
   const stop_results = await Promise.all(stops.map(find_stop));
 
   const branch_nodes_per_stop: BranchNode[][] = stop_results.map((places, stop_index) => {
-    const branches = select_branches(places, start_location, end_location);
+    // An Address stop has exactly one location, so there is no branch choice.
+    const branches = fixed_places[stop_index]
+      ? (places as PlaceWithLocation[])
+      : select_branches(places, start_location, end_location);
     if (branches.length === 0) {
       const what = categories[stop_index] ? categories[stop_index]!.label.replace(/^Any /, "a ") : stops[stop_index];
       throw new HttpsError("not-found", `Couldn't find ${what} near your route. Check the spelling and try again.`);
@@ -381,7 +410,9 @@ async function plan_route_inner(
   });
   const all_branches = branch_nodes_per_stop.flat();
   stats.branches = all_branches.length;
-  const far_miles_per_stop = stop_results.map((places) => far_nearest_miles(places, center));
+  const far_miles_per_stop = stop_results.map((places, stop_index) =>
+    fixed_places[stop_index] ? null : far_nearest_miles(places, center),
+  );
 
   // Step 6: only the pairs the optimizer can use, grouped into the cheapest requests.
   const start_point: MatrixPoint = {
@@ -396,7 +427,9 @@ async function plan_route_inner(
         : null
       : end.kind === "start"
         ? start_point.google_place_id
-        : google_id(provider, end_place as Place);
+        : end.kind === "place"
+          ? null
+          : google_id(provider, end_place as Place);
   const end_point: MatrixPoint = { id: END_NODE_ID, location: end_location, google_place_id: end_google_id };
   const points = new Map<string, MatrixPoint>([
     [START_NODE_ID, start_point],
@@ -460,9 +493,14 @@ async function plan_route_inner(
   stats.shown_total_meters = shown.total.meters;
 
   // Step 8 and 10: shape the response.
-  const start_label = start.kind === "coords" ? "Your location" : (start_place as Place).name;
+  const start_label =
+    start.kind === "coords" ? "Your location" : start.kind === "place" ? start.label : (start_place as Place).name;
   const end_label =
-    end.kind === "start" ? start_label : end.kind === "place_id" ? end.label : (end_place as Place).name;
+    end.kind === "start"
+      ? start_label
+      : end.kind === "place_id" || end.kind === "place"
+        ? end.label
+        : (end_place as Place).name;
   const branch_by_id = new Map(all_branches.map((branch) => [branch.id, branch]));
   const label_of = (node_id: string): string => {
     if (node_id === START_NODE_ID) {
@@ -477,18 +515,24 @@ async function plan_route_inner(
   const origin: MapsOrigin =
     start.kind === "coords"
       ? { kind: "coords", lat: start.lat, lng: start.lng }
-      : {
-          kind: "place",
-          name: (start_place as Place).name,
-          address: (start_place as Place).address,
-          place_id: start_point.google_place_id,
-        };
+      : start.kind === "place"
+        ? { kind: "place", name: start.label, address: start.address, place_id: null }
+        : {
+            kind: "place",
+            name: (start_place as Place).name,
+            address: (start_place as Place).address,
+            place_id: start_point.google_place_id,
+          };
   let destination: MapsDestination;
   if (end.kind === "start") {
     destination =
       start.kind === "coords"
         ? { address: `${start.lat},${start.lng}`, place_id: null }
-        : { name: (start_place as Place).name, address: (start_place as Place).address, place_id: start_point.google_place_id };
+        : start.kind === "place"
+          ? { name: start.label, address: start.address, place_id: null }
+          : { name: (start_place as Place).name, address: (start_place as Place).address, place_id: start_point.google_place_id };
+  } else if (end.kind === "place") {
+    destination = { name: end.label, address: end.address, place_id: null };
   } else if (end.kind === "place_id" && provider.has_google_place_ids) {
     destination = { address: end.label, place_id: end.place_id };
   } else {
@@ -522,6 +566,7 @@ async function plan_route_inner(
         locked: keep_order || positions[branch.stop_index] !== "any",
         location: branch.place.location,
         category_label: categories[branch.stop_index]?.label ?? null,
+        fixed: fixed_places[branch.stop_index] !== null,
         hours: hours.status === "unknown" ? null : hours,
         far_nearest_miles: far_miles_per_stop[branch.stop_index],
       };
@@ -584,7 +629,14 @@ async function plan_route_inner(
         ? [...provider.attribution, GOOGLE_FALLBACK_ATTRIBUTION]
         : provider.attribution,
     // Saved homes keep this ID; Geoapify IDs are only used to recognise the home, never in links.
-    end_place_id: end.kind === "place_id" ? end.place_id : end.kind === "start" ? "start" : (end_place as Place).id,
+    end_place_id:
+      end.kind === "place_id"
+        ? end.place_id
+        : end.kind === "start"
+          ? "start"
+          : end.kind === "place"
+            ? "picked"
+            : (end_place as Place).id,
     end_label,
     start_location,
     end_location,

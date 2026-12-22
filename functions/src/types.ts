@@ -8,12 +8,28 @@ export interface LatLng {
   lng: number;
 }
 
-export type StartInput = { kind: "coords"; lat: number; lng: number } | { kind: "text"; text: string };
+/**
+ * A place the user picked from the address autocomplete: one exact location, so it needs no
+ * geocoding and has no branches to choose between. `label` is the place name or, for a plain
+ * street address, the address itself.
+ */
+export interface FixedPlace {
+  lat: number;
+  lng: number;
+  label: string;
+  address: string;
+}
+
+export type StartInput =
+  | { kind: "coords"; lat: number; lng: number }
+  | { kind: "text"; text: string }
+  | ({ kind: "place" } & FixedPlace);
 
 /** "start": a round trip that ends where it began. */
 export type EndInput =
   | { kind: "text"; text: string }
   | { kind: "place_id"; place_id: string; label: string }
+  | ({ kind: "place" } & FixedPlace)
   | { kind: "start" };
 
 /** When the trip starts and how long each stop takes, for opening hours. */
@@ -35,6 +51,11 @@ export interface RouteRequest {
   stop_positions?: StopPosition[];
   keep_order: boolean;
   departure?: Departure;
+  /**
+   * Aligned with stops: a picked address for an Address stop, null for a Store stop. Missing
+   * means every stop is a Store stop. An Address stop is never searched or cached.
+   */
+  stop_places?: (FixedPlace | null)[];
 }
 
 /** A place as returned by a map provider, reduced to what we use. `id` is provider-scoped. */
@@ -81,6 +102,8 @@ export interface StopInOrder {
   location: LatLng | null;
   /** "Any gas station" when the stop asked for a kind of place, else null. */
   category_label: string | null;
+  /** True for an Address stop: a picked location, not a store branch. */
+  fixed: boolean;
   /** Open, closing soon or closed at the estimated arrival; null when hours are unknown. */
   hours: StopHours | null;
   /**
