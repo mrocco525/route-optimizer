@@ -49,9 +49,8 @@ emulator_data/
 emulator-data/
 firebase-export-*/
 
-# Claude Code local settings and local-only notes and checks
-.claude/settings.local.json
-.claude/settings.json
+# Local-only tool settings, notes and checks
+.claude/
 evals/
 private_notes/
 
