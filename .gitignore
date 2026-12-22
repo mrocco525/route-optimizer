@@ -3,26 +3,57 @@ node_modules/
 
 # Build output
 dist/
+web/dist/
 lib/
+functions/lib/
 *.tsbuildinfo
 
 # Local secrets and environment
-.env.local
-.env.*.local
-functions/.secret.local
-functions/.env.local
+# Every .env file is ignored except the example files and functions/.env, which holds only
+# non-secret Firebase params (MAP_PROVIDER, caps, factors) that deploys need. Keys live in
+# Secret Manager (firebase functions:secrets:set) and, for the emulator, functions/.secret.local.
+.env*
+!.env.example
+!**/.env.example
+!functions/.env
+.secret.local
+**/.secret.local
+*.secret.local
+!*.secret.local.example
 functions/.runtimeconfig.json
+.runtimeconfig.json
 
-# Firebase
-.firebase/
+# Service accounts and credentials
+*service-account*.json
+*service_account*.json
+*-firebase-adminsdk-*.json
+credentials*.json
+gcloud-*.json
+*.pem
+*.p12
+*.key
+
+# Logs
+*.log
+logs/
 firebase-debug.log
 firebase-debug.*.log
 firestore-debug.log
 ui-debug.log
 database-debug.log
 pubsub-debug.log
+
+# Firebase local state and emulator data
+.firebase/
 emulator_data/
 emulator-data/
+firebase-export-*/
+
+# Claude Code local settings and local-only notes and checks
+.claude/settings.local.json
+.claude/settings.json
+evals/
+private_notes/
 
 # Editors and OS
 .vscode/
