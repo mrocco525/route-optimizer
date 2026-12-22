@@ -204,3 +204,12 @@ export function suggest_stops(
     .slice(0, limit)
     .map(({ suggestion }) => suggestion);
 }
+
+/** True when the text is a known store or chain under any spelling ("7 Brew", "7-Eleven"). */
+export function is_known_store(text: string): boolean {
+  const typed = compact(text);
+  if (!typed) {
+    return false;
+  }
+  return current_stores().some((store) => store.candidates.some((words) => words.join("") === typed));
+}

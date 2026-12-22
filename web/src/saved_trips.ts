@@ -1,5 +1,6 @@
 // Recent stops and saved trips, kept in localStorage by main.ts. Pure.
 
+import { clean_picked, type PickedPlace } from "./address_lookup";
 import { clean_stop_positions, type StopPosition } from "./stop_positions";
 
 export const MAX_RECENT_STOPS = 8;
@@ -15,6 +16,8 @@ export interface SavedTrip {
   stop_positions: StopPosition[];
   keep_order: boolean;
   end: SavedEnd;
+  /** Aligned with stops: the picked address of an Address stop, null for a store. Absent in older trips. */
+  stop_places?: (PickedPlace | null)[];
 }
 
 function key_of(text: string): string {
@@ -55,7 +58,13 @@ export function clean_saved_trips(value: unknown): SavedTrip[] {
   return value
     .flatMap((item): SavedTrip[] => {
       const trip = item as Partial<SavedTrip> | null;
-      const stops = Array.isArray(trip?.stops) ? trip.stops.filter((stop): stop is string => typeof stop === "string" && stop.trim().length > 0).slice(0, 3) : [];
+      const raw_stops = Array.isArray(trip?.stops) ? trip.stops : [];
+      const stops = raw_stops.filter((stop): stop is string => typeof stop === "string" && stop.trim().length > 0).slice(0, 3);
+      // Picks only line up with the stops when none were dropped.
+      const places =
+        Array.isArray(trip?.stop_places) && trip.stop_places.length === raw_stops.length && raw_stops.length === stops.length
+          ? trip.stop_places.map((place) => clean_picked(place))
+          : null;
       const end = clean_end(trip?.end);
       if (!trip || typeof trip.name !== "string" || !trip.name.trim() || stops.length === 0 || !end) {
         return [];
@@ -67,6 +76,7 @@ export function clean_saved_trips(value: unknown): SavedTrip[] {
           stop_positions: clean_stop_positions(trip.stop_positions, stops.length),
           keep_order: trip.keep_order === true,
           end,
+          ...(places && places.some((place) => place !== null) ? { stop_places: places } : {}),
         },
       ];
     })

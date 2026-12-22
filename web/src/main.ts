@@ -3,11 +3,21 @@
 import "@fontsource-variable/familjen-grotesk";
 import "./styles.css";
 import type { User } from "firebase/auth";
+import { attach_address_autocomplete, type AddressFetchResult } from "./address_autocomplete";
 import {
+  choose_bias,
+  pick_still_matches,
+  to_picked,
+  type AddressSuggestion,
+  type PickedPlace,
+} from "./address_lookup";
+import {
+  autocomplete_address,
   fetch_route_map,
   find_best_route,
   finish_redirect_sign_in,
   get_usage,
+  match_address,
   reverse_geocode_location,
   sign_in_with_google,
   sign_out_user,
@@ -33,6 +43,20 @@ import {
   show_search_status,
 } from "./ui";
 import { get_precise_fix, LocationFailure, type Fix } from "./location";
+import {
+  clean_form,
+  clean_stop_details,
+  empty_form,
+  is_form_empty,
+  new_stop_detail,
+  pick_stop_address,
+  set_stop_kind,
+  stop_after_typing,
+  stop_places_for,
+  unpicked_address_stops,
+  type FormSnapshot,
+  type StopDetail,
+} from "./planner_state";
 import { clean_stop_positions, move_item, set_stop_position, type StopPosition } from "./stop_positions";
 import {
   add_recent_stops,
@@ -44,7 +68,7 @@ import {
   type SavedEnd,
   type SavedTrip,
 } from "./saved_trips";
-import { load_all_stores, suggest_stops } from "./store_suggestions";
+import { is_known_store, load_all_stores, suggest_stops } from "./store_suggestions";
 import { DEFAULT_DWELL_MINUTES, departure_ms, phone_time_zone, trip_times } from "./trip_times";
 
 const HOME_STORAGE_KEY = "route_optimizer_home";
@@ -58,22 +82,6 @@ type Coords = Fix;
 interface SavedHome {
   label: string;
   place_id: string;
-}
-
-/** Form values kept in sessionStorage while the user signs in. */
-interface FormSnapshot {
-  start_text: string;
-  start_coords: Coords | null;
-  stops: string[];
-  stop_positions: StopPosition[];
-  keep_order: boolean;
-  end_text: string;
-  use_home: boolean;
-  save_home: boolean;
-  round_trip: boolean;
-  leave: string;
-  leave_time: string;
-  dwell: string;
 }
 
 // ---- Elements ----
@@ -105,6 +113,11 @@ const dwell_select = get_element<HTMLSelectElement>("dwell_select");
 const sign_in_button = get_element<HTMLButtonElement>("sign_in_button");
 const message_sign_in_button = get_element<HTMLButtonElement>("message_sign_in_button");
 const sign_out_button = get_element<HTMLButtonElement>("sign_out_button");
+const clear_all_button = get_element<HTMLButtonElement>("clear_all_button");
+const clear_confirm = get_element<HTMLDivElement>("clear_confirm");
+const clear_confirm_button = get_element<HTMLButtonElement>("clear_confirm_button");
+const clear_cancel_button = get_element<HTMLButtonElement>("clear_cancel_button");
+const message_box = get_element<HTMLDivElement>("message_box");
 
 // ---- State ----
 
@@ -114,6 +127,18 @@ let start_coords: Coords | null = null;
 let stops: string[] = [""];
 /** Any / First / Last for each stop, aligned with stops. */
 let stop_positions: StopPosition[] = ["any"];
+/** Store or Address, picked address, notes and choices for each stop, aligned with stops. */
+let stop_details: StopDetail[] = [new_stop_detail()];
+/** The start or end picked from the address suggestions, while the field still shows it. */
+let start_pick: PickedPlace | null = null;
+let end_pick: PickedPlace | null = null;
+/** The device's position when location is already allowed, to center address suggestions. */
+let device_fix: { lat: number; lng: number } | null = null;
+/** Bumped by Clear all so a search still running is dropped when it answers. */
+let search_generation = 0;
+let status_timers: number[] = [];
+/** Address suggestions already fetched, by text and rough bias, so backspacing costs nothing. */
+const address_cache = new Map<string, AddressFetchResult>();
 /** Shown after the accuracy line: address lookup progress or why there's no address. */
 let address_note: string | null = null;
 /** Bumped on every lookup so a slow, stale answer is ignored. */
@@ -171,19 +196,82 @@ function load_saved_trips(): SavedTrip[] {
 
 // ---- Rendering ----
 
+/**
+ * Focuses a stop's field with the caret at the end, after its row was drawn again. An Address
+ * stop is asked for suggestions straight away, since the keystroke that switched it went to the
+ * old row.
+ */
+function focus_stop(index: number): void {
+  const input = document.getElementById(`stop_input_${index}`) as HTMLInputElement | null;
+  if (input) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    if (stop_details[index]?.kind === "address") {
+      input.dispatchEvent(new Event("input"));
+    }
+  }
+}
+
+/** Where address suggestions are centered: the start, else the device, else nowhere. */
+function address_bias(): { lat: number; lng: number } | null {
+  return choose_bias(pick_still_matches(start_pick, start_input.value) ? start_pick : null, start_coords, device_fix);
+}
+
+/** Address suggestions for an Address stop, the start or the end. */
+async function fetch_addresses(typed: string): Promise<AddressFetchResult> {
+  if (!current_user) {
+    return { suggestions: [], note: "Sign in to see address suggestions." };
+  }
+  const bias = address_bias();
+  const key = `${typed.trim().toLowerCase()}|${bias ? `${bias.lat.toFixed(2)},${bias.lng.toFixed(2)}` : "none"}`;
+  const cached = address_cache.get(key);
+  if (cached) {
+    return cached;
+  }
+  const { suggestions, limited } = await autocomplete_address(typed.trim(), bias);
+  const result: AddressFetchResult = limited
+    ? { suggestions: [], note: "Address suggestions are used up for today. Type the full address; we'll look it up when you search." }
+    : { suggestions, note: null };
+  address_cache.set(key, result);
+  return result;
+}
+
 function refresh_stops(focus_index?: number): void {
   render_stops(stops_list, stops, {
     on_input: (index, value) => {
       stops[index] = value;
+      const before = stop_details[index] ?? new_stop_detail();
+      const after = stop_after_typing(before, value, is_known_store);
+      stop_details[index] = after;
+      // Draw the row again only when what it shows changed (it switched to Address, or a note went).
+      if (
+        after.kind !== before.kind ||
+        before.choices.length > 0 ||
+        before.error !== null ||
+        (before.picked !== null) !== (after.picked !== null)
+      ) {
+        refresh_stops();
+        focus_stop(index);
+      }
     },
     on_remove: (index) => {
+      if (stops.length === 1) {
+        // A lone stop is cleared instead of removed.
+        stops = [""];
+        stop_positions = ["any"];
+        stop_details = [new_stop_detail()];
+        refresh_stops(0);
+        return;
+      }
       stops.splice(index, 1);
       stop_positions.splice(index, 1);
+      stop_details.splice(index, 1);
       refresh_stops(Math.min(index, stops.length - 1));
     },
     on_move: (from, to, from_keyboard) => {
       stops = move_item(stops, from, to);
       stop_positions = move_item(stop_positions, from, to);
+      stop_details = move_item(stop_details, from, to);
       refresh_stops();
       if (from_keyboard) {
         document.getElementById(`stop_handle_${to}`)?.focus();
@@ -194,10 +282,24 @@ function refresh_stops(focus_index?: number): void {
       refresh_stops();
       document.getElementById(`stop_position_${index}`)?.focus();
     },
+    on_kind: (index, kind) => {
+      stop_details[index] = set_stop_kind(stop_details[index] ?? new_stop_detail(), kind);
+      refresh_stops();
+      focus_stop(index);
+    },
+    on_pick_address: (index, suggestion) => {
+      const picked = to_picked(suggestion);
+      stops[index] = picked.label;
+      stop_details[index] = pick_stop_address(stop_details[index] ?? new_stop_detail(), picked);
+      refresh_stops();
+      document.getElementById(`stop_input_${index}`)?.focus();
+    },
   }, {
     positions: stop_positions,
     keep_order: keep_order_toggle.checked,
     suggest: (typed) => suggest_stops(typed, load_recent_stops()),
+    details: stop_details,
+    fetch_addresses,
   });
   add_stop_button.hidden = stops.length >= MAX_STOPS;
   if (focus_index !== undefined) {
@@ -228,11 +330,18 @@ function load_trip(trip: SavedTrip): void {
   clear_message();
   stops = [...trip.stops];
   stop_positions = clean_stop_positions(trip.stop_positions, stops.length);
+  stop_details = stops.map((stop, index) => {
+    const place = trip.stop_places?.[index] ?? null;
+    return place ? pick_stop_address(set_stop_kind(new_stop_detail(), "address"), { ...place, label: stop }) : new_stop_detail();
+  });
   keep_order_toggle.checked = trip.keep_order;
   round_trip = trip.end.kind === "start";
   const home = load_home();
   use_home = trip.end.kind === "home" && home !== null;
   end_input.value = trip.end.kind === "text" ? trip.end.text : use_home && home ? home.label : end_input.value;
+  if (!pick_still_matches(end_pick, end_input.value)) {
+    end_pick = null;
+  }
   refresh_stops();
   refresh_keep_order_hint();
   refresh_round_trip();
@@ -317,10 +426,13 @@ function snapshot_form(): FormSnapshot {
   return {
     start_text: start_input.value,
     start_coords,
+    start_pick,
     stops: [...stops],
     stop_positions: [...stop_positions],
+    stop_details: stop_details.map((detail) => ({ ...detail })),
     keep_order: keep_order_toggle.checked,
     end_text: end_input.value,
+    end_pick,
     use_home,
     save_home: save_home_checkbox.checked,
     round_trip,
@@ -330,21 +442,25 @@ function snapshot_form(): FormSnapshot {
   };
 }
 
-function restore_form(snapshot: FormSnapshot): void {
-  start_input.value = snapshot.start_text ?? "";
-  start_coords = snapshot.start_coords ?? null;
-  stops = Array.isArray(snapshot.stops) && snapshot.stops.length > 0 ? snapshot.stops.slice(0, MAX_STOPS) : [""];
-  stop_positions = clean_stop_positions(snapshot.stop_positions, stops.length);
-  keep_order_toggle.checked = Boolean(snapshot.keep_order);
-  end_input.value = snapshot.end_text ?? "";
-  use_home = Boolean(snapshot.use_home) && load_home() !== null;
-  save_home_checkbox.checked = Boolean(snapshot.save_home);
-  round_trip = Boolean(snapshot.round_trip);
-  if (typeof snapshot.leave === "string" && [...leave_select.options].some((option) => option.value === snapshot.leave)) {
+function restore_form(raw: unknown): void {
+  const snapshot = clean_form(raw, MAX_STOPS);
+  start_input.value = snapshot.start_text;
+  start_coords = snapshot.start_coords;
+  start_pick = snapshot.start_pick;
+  stops = snapshot.stops;
+  stop_positions = snapshot.stop_positions;
+  stop_details = clean_stop_details(snapshot.stop_details, stops.length);
+  keep_order_toggle.checked = snapshot.keep_order;
+  end_input.value = snapshot.end_text;
+  end_pick = snapshot.end_pick;
+  use_home = snapshot.use_home && load_home() !== null;
+  save_home_checkbox.checked = snapshot.save_home;
+  round_trip = snapshot.round_trip;
+  if ([...leave_select.options].some((option) => option.value === snapshot.leave)) {
     leave_select.value = snapshot.leave;
   }
-  leave_time_input.value = typeof snapshot.leave_time === "string" ? snapshot.leave_time : "";
-  if (typeof snapshot.dwell === "string" && [...dwell_select.options].some((option) => option.value === snapshot.dwell)) {
+  leave_time_input.value = snapshot.leave_time;
+  if ([...dwell_select.options].some((option) => option.value === snapshot.dwell)) {
     dwell_select.value = snapshot.dwell;
   }
   refresh_round_trip();
@@ -384,15 +500,27 @@ function build_request(): RouteRequest | null {
     leave_time_input.focus();
     return null;
   }
+  // A picked end is sent with its coordinates, except when it is about to be saved as home: the
+  // server then looks it up so the home gets a place ID.
+  const save_home = save_home_checkbox.checked && !round_trip && !(use_home && home);
   return {
-    start: start_coords ? { kind: "coords", lat: start_coords.lat, lng: start_coords.lng } : { kind: "text", text: start_text },
+    start: start_coords
+      ? { kind: "coords", lat: start_coords.lat, lng: start_coords.lng }
+      : pick_still_matches(start_pick, start_text)
+        ? { kind: "place", ...start_pick }
+        : { kind: "text", text: start_text },
     end: round_trip
       ? { kind: "start" }
       : use_home && home
         ? { kind: "place_id", place_id: home.place_id, label: home.label }
-        : { kind: "text", text: end_text },
+        : pick_still_matches(end_pick, end_text) && !save_home
+          ? { kind: "place", ...end_pick }
+          : { kind: "text", text: end_text },
     stops: trimmed_stops,
     stop_positions: [...stop_positions],
+    stop_places: stop_places_for(stop_details).map((place, index) =>
+      pick_still_matches(place, trimmed_stops[index]) ? place : null,
+    ),
     keep_order: keep_order_toggle.checked,
     departure: { epoch_ms: chosen_departure_ms(Date.now()), time_zone: phone_time_zone(), dwell_minutes: chosen_dwell_minutes() },
   };
@@ -401,6 +529,9 @@ function build_request(): RouteRequest | null {
 function saved_end_of(request: RouteRequest): SavedEnd {
   if (request.end.kind === "start") {
     return { kind: "start" };
+  }
+  if (request.end.kind === "place") {
+    return { kind: "text", text: request.end.label };
   }
   return request.end.kind === "place_id" ? { kind: "home" } : { kind: "text", text: request.end.text };
 }
@@ -475,6 +606,7 @@ function show_route(alternative: AlternativeRoute | null): void {
           stop_positions: request.stop_positions,
           keep_order: request.keep_order,
           end: last_search?.end ?? { kind: "start" },
+          stop_places: request.stop_places,
         }),
       );
       refresh_saved_trips();
@@ -490,26 +622,101 @@ function show_route(alternative: AlternativeRoute | null): void {
 
 // ---- Search ----
 
+/**
+ * Looks up each Address stop that was typed but never picked, once. One good match is used;
+ * several are offered on the stop; none (or today's lookups used up) shows an error there.
+ * Returns true when every Address stop now has a pick.
+ */
+async function resolve_typed_addresses(generation: number): Promise<boolean> {
+  const unpicked = unpicked_address_stops(stops, stop_details);
+  if (unpicked.length === 0) {
+    return true;
+  }
+  const bias = address_bias();
+  const outcomes = await Promise.all(
+    unpicked.map(async (index) => {
+      try {
+        return { index, match: await match_address(stops[index].trim(), bias), failed: false };
+      } catch {
+        return { index, match: null, failed: true };
+      }
+    }),
+  );
+  if (generation !== search_generation) {
+    return false;
+  }
+  let all_found = true;
+  for (const { index, match, failed } of outcomes) {
+    const detail = stop_details[index] ?? new_stop_detail();
+    if (match?.status === "one") {
+      const picked = to_picked(match.place);
+      stops[index] = picked.label;
+      stop_details[index] = pick_stop_address(detail, picked);
+      continue;
+    }
+    all_found = false;
+    if (match?.status === "choose") {
+      stop_details[index] = { ...detail, choices: match.choices, error: null };
+    } else {
+      stop_details[index] = {
+        ...detail,
+        choices: [],
+        error: failed
+          ? "Couldn't look up that address right now. Try again."
+          : match === null
+            ? "Address lookups are used up for today. Pick it from the list, or make this stop a store."
+            : "Couldn't find that address. Check it, or pick it from the suggestions.",
+      };
+    }
+  }
+  refresh_stops();
+  if (!all_found) {
+    const first = outcomes.find(({ index }) => !stop_details[index]?.picked)?.index ?? 0;
+    show_message(
+      stop_details[first]?.choices.length ? `Pick which address you meant for stop ${first + 1}.` : `Check the address for stop ${first + 1}.`,
+    );
+    document.getElementById(stop_details[first]?.choices.length ? `stop_choice_${first}_0` : `stop_input_${first}`)?.focus();
+  }
+  return all_found;
+}
+
+function stop_status_timers(): void {
+  status_timers.forEach((timer) => window.clearTimeout(timer));
+  status_timers = [];
+  show_search_status(null);
+}
+
 async function run_search(): Promise<void> {
   if (searching) {
     return;
   }
   clear_message();
-  const request = build_request();
-  if (!request) {
+  if (!build_request()) {
     return;
   }
-  const save_home = save_home_checkbox.checked && request.end.kind === "text";
+  search_generation += 1;
+  const generation = search_generation;
   searching = true;
   set_busy(true);
   result_card.hidden = true;
-  const status_timers = SEARCH_STATUS_STEPS.map((step) =>
-    window.setTimeout(() => show_search_status(step.text), step.after_ms),
-  );
+  status_timers = SEARCH_STATUS_STEPS.map((step) => window.setTimeout(() => show_search_status(step.text), step.after_ms));
   try {
+    if (!(await resolve_typed_addresses(generation))) {
+      return;
+    }
+    const request = build_request();
+    if (!request) {
+      return;
+    }
+    const save_home = save_home_checkbox.checked && request.end.kind === "text";
     const result = await find_best_route(request);
+    // Clear all ran while we waited: leave the fresh page alone.
+    if (generation !== search_generation) {
+      return;
+    }
     last_search = { request, result, end: saved_end_of(request) };
-    write_json(local_storage, RECENT_STOPS_KEY, add_recent_stops(load_recent_stops(), request.stops));
+    const store_stops = request.stops.filter((_, index) => request.stop_places[index] === null);
+    write_json(local_storage, RECENT_STOPS_KEY, add_recent_stops(load_recent_stops(), store_stops));
     show_route(null);
     result_card.scrollIntoView({ behavior: "smooth", block: "start" });
     if (current_usage) {
@@ -535,20 +742,84 @@ async function run_search(): Promise<void> {
       refresh_home();
     }
   } catch (error) {
-    const friendly = friendly_error(error);
-    show_message(friendly.text, { show_sign_in: friendly.show_sign_in });
+    // The usage count still updates after Clear all; only the message is dropped.
     const details = (error as { code?: string; details?: { searches_left?: number } }).details;
     if (current_usage && details?.searches_left === 0) {
       current_usage = { ...current_usage, searches_left: 0 };
       refresh_account();
     }
+    if (generation !== search_generation) {
+      return;
+    }
+    const friendly = friendly_error(error);
+    show_message(friendly.text, { show_sign_in: friendly.show_sign_in });
   } finally {
-    status_timers.forEach((timer) => window.clearTimeout(timer));
-    show_search_status(null);
+    if (generation === search_generation) {
+      stop_status_timers();
+      searching = false;
+      set_busy(false);
+    }
+  }
+}
+
+// ---- Clear all ----
+
+function close_clear_confirm(): void {
+  clear_confirm.hidden = true;
+  clear_all_button.setAttribute("aria-expanded", "false");
+}
+
+/**
+ * Back to a fresh page: start, end, stops, stop types, locks, suggestions, results and messages.
+ * A search in progress is dropped (its answer is ignored). Sign-in, the usage count, the saved
+ * home and saved trips are left alone.
+ */
+function clear_all(): void {
+  close_clear_confirm();
+  search_generation += 1;
+  if (searching) {
+    stop_status_timers();
     searching = false;
     set_busy(false);
   }
+  // Open dropdowns and pending suggestion lookups go; the stop rows are drawn again anyway.
+  start_autocomplete.cancel();
+  end_autocomplete.cancel();
+  address_lookup_id += 1;
+  address_note = null;
+  last_search = null;
+  result_card.hidden = true;
+  result_card.replaceChildren();
+  clear_message();
+  restore_form(empty_form());
+  start_input.focus();
 }
+
+clear_all_button.addEventListener("click", () => {
+  const empty = is_form_empty(snapshot_form(), { result: !result_card.hidden, message: !message_box.hidden });
+  if (empty && !searching) {
+    clear_all();
+    return;
+  }
+  clear_confirm.hidden = false;
+  clear_all_button.setAttribute("aria-expanded", "true");
+  clear_cancel_button.focus();
+});
+
+clear_confirm_button.addEventListener("click", () => clear_all());
+
+clear_cancel_button.addEventListener("click", () => {
+  close_clear_confirm();
+  clear_all_button.focus();
+});
+
+clear_confirm.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    close_clear_confirm();
+    clear_all_button.focus();
+  }
+});
 
 /**
  * Signs in with Google. With search_after, the form is kept in sessionStorage so a redirect
@@ -642,10 +913,25 @@ start_input.addEventListener("input", () => {
     start_coords = null;
     refresh_location();
   }
+  if (start_pick && !pick_still_matches(start_pick, start_input.value)) {
+    start_pick = null;
+  }
+});
+
+const start_autocomplete = attach_address_autocomplete(start_input, {
+  fetch: fetch_addresses,
+  on_pick: (suggestion: AddressSuggestion) => {
+    start_pick = to_picked(suggestion);
+    start_coords = null;
+    address_note = null;
+    address_lookup_id += 1;
+    refresh_location();
+  },
 });
 
 clear_location_button.addEventListener("click", () => {
   start_coords = null;
+  start_pick = null;
   address_note = null;
   address_lookup_id += 1;
   start_input.value = "";
@@ -698,6 +984,8 @@ async function use_my_location(): Promise<void> {
   try {
     const fix = await get_precise_fix("geolocation" in navigator ? navigator.geolocation : undefined);
     start_coords = fix;
+    start_pick = null;
+    device_fix = { lat: fix.lat, lng: fix.lng };
     start_input.value = "";
     address_note = null;
     refresh_location();
@@ -739,6 +1027,9 @@ forget_home_button.addEventListener("click", () => {
 });
 
 end_input.addEventListener("input", () => {
+  if (end_pick && !pick_still_matches(end_pick, end_input.value)) {
+    end_pick = null;
+  }
   const home = load_home();
   if (use_home && (!home || end_input.value !== home.label)) {
     use_home = false;
@@ -746,7 +1037,40 @@ end_input.addEventListener("input", () => {
   }
 });
 
+const end_autocomplete = attach_address_autocomplete(end_input, {
+  fetch: fetch_addresses,
+  on_pick: (suggestion: AddressSuggestion) => {
+    end_pick = to_picked(suggestion);
+    if (use_home) {
+      use_home = false;
+      refresh_home();
+    }
+  },
+});
+
 // ---- Start-up ----
+
+/**
+ * When location is already allowed, notes the device's rough position so address suggestions
+ * start near the user before a start is set. Never asks for permission.
+ */
+async function note_device_position(): Promise<void> {
+  try {
+    const status = await navigator.permissions?.query({ name: "geolocation" });
+    if (status?.state !== "granted") {
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        device_fix ??= { lat: position.coords.latitude, lng: position.coords.longitude };
+      },
+      () => undefined,
+      { enableHighAccuracy: false, maximumAge: 10 * 60_000, timeout: 10_000 },
+    );
+  } catch {
+    // No Permissions API: suggestions use the start once there is one.
+  }
+}
 
 function register_service_worker(): void {
   if (import.meta.env.PROD && "serviceWorker" in navigator) {
@@ -770,6 +1094,7 @@ async function start_app(): Promise<void> {
   register_service_worker();
   // The full store list for the autofill, in the background so the page shows first.
   void load_all_stores();
+  void note_device_position();
 
   const redirect_error = await finish_redirect_sign_in();
   const first_user = await watch_auth_state((user) => {
@@ -787,7 +1112,7 @@ async function start_app(): Promise<void> {
   });
   current_user = first_user;
 
-  const pending = read_json<FormSnapshot>(session_storage, PENDING_SEARCH_KEY);
+  const pending = read_json<unknown>(session_storage, PENDING_SEARCH_KEY);
   if (pending) {
     remove_key(session_storage, PENDING_SEARCH_KEY);
     restore_form(pending);
