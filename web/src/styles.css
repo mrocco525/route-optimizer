@@ -1163,8 +1163,29 @@ select {
   min-width: 0;
 }
 
-.address_suggestion {
-  align-items: center;
+/*
+ * The stop dropdown spans the whole stop row (the field, its label and controls), since on a
+ * phone the field alone is narrow, and stacks each row's name over its hint so a long hint never
+ * squeezes the name into one letter per line.
+ */
+.stop_row {
+  container-type: inline-size;
+}
+
+.stop_row .suggestions {
+  right: auto;
+  width: 100cqw;
+}
+
+.stop_row .suggestion {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+}
+
+.stop_row .suggestion_text {
+  max-width: 100%;
 }
 
 /* The start and end dropdowns have no hint: the name and address stack. */
