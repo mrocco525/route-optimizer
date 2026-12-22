@@ -3,7 +3,7 @@
 // ignores any answer that arrives after the text changed. Tap or click a suggestion; on a
 // keyboard, arrows move, Enter picks and Escape closes.
 
-import { ADDRESS_DEBOUNCE_MS, ADDRESS_MIN_CHARS, suggestion_label, type AddressSuggestion } from "./address_lookup";
+import { ADDRESS_DEBOUNCE_MS, ADDRESS_MIN_CHARS, suggestion_label, with_one_retry, type AddressSuggestion } from "./address_lookup";
 
 export interface AddressFetchResult {
   suggestions: AddressSuggestion[];
@@ -149,9 +149,11 @@ export function attach_address_autocomplete(
     const text = input.value.trim();
     lookup_id += 1;
     const lookup = lookup_id;
+    const still_wanted = () => lookup === lookup_id && input.value.trim() === text && document.activeElement === input;
     try {
-      const result = await options.fetch(text);
-      if (lookup !== lookup_id || input.value.trim() !== text || document.activeElement !== input) {
+      // A failed or timed-out lookup is retried once after about a second before the note shows.
+      const result = await with_one_retry(() => options.fetch(text), { still_wanted });
+      if (!still_wanted()) {
         return;
       }
       if (result.note) {
@@ -160,7 +162,7 @@ export function attach_address_autocomplete(
         show(result.suggestions);
       }
     } catch {
-      if (lookup === lookup_id && document.activeElement === input) {
+      if (still_wanted()) {
         show_note("Couldn't load address suggestions. Keep typing; we'll look it up when you search.");
       }
     }

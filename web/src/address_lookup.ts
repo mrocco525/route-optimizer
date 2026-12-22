@@ -83,3 +83,32 @@ export function choose_bias(
   }
   return device ? { lat: device.lat, lng: device.lng } : null;
 }
+
+/** How long to wait before retrying a failed or timed-out address lookup, once. */
+export const ADDRESS_RETRY_DELAY_MS = 1000;
+
+export interface RetryOptions {
+  delay_ms?: number;
+  /** Waits `ms`; replaceable in tests. */
+  sleep?: (ms: number) => Promise<void>;
+  /** False once the answer is no longer wanted (the text changed); then no retry is made. */
+  still_wanted?: () => boolean;
+}
+
+/**
+ * Runs `lookup`; if it fails or times out, waits about a second and tries exactly once more
+ * (a new function's first start can fail). Rejects with the second error, or the first when the
+ * answer stopped being wanted during the wait.
+ */
+export async function with_one_retry<T>(lookup: () => Promise<T>, options: RetryOptions = {}): Promise<T> {
+  const { delay_ms = ADDRESS_RETRY_DELAY_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), still_wanted = () => true } = options;
+  try {
+    return await lookup();
+  } catch (first_error) {
+    await sleep(delay_ms);
+    if (!still_wanted()) {
+      throw first_error;
+    }
+    return lookup();
+  }
+}

@@ -184,7 +184,15 @@ This builds `web` and `functions` (predeploy hooks), then deploys Hosting, both 
 
 ## Deployed
 
-Live at **https://route-optimizer-32d15.web.app**, last deployed 2026-12-06 from `main` (commit `8bc9464`): Hosting, the Firestore rules and indexes, and the three functions `find_best_route`, `get_usage` and `reverse_geocode_location` (us-central1, Node.js 24). Checked after the deploy: the page, `manifest.webmanifest`, `sw.js` and `/__/auth/handler` return 200; the functions answer `UNAUTHENTICATED` without sign-in; `web/dist` holds only the Firebase web apiKey, never the Google or Geoapify server key.
+Live at **https://route-optimizer-32d15.web.app**, last deployed 2026-12-22 from `main` after merging `address-stops`: Hosting, the Firestore rules, and the five functions `find_best_route`, `get_usage`, `reverse_geocode_location`, `route_map` and `autocomplete_address` (us-central1, Node.js 24). The Firestore indexes were last deployed on 2026-12-06 (commit `8bc9464`).
+
+New in this deploy:
+
+- **Address stops.** Each stop is a Store (find the fastest nearby branch) or an Address (one exact place, like a friend's house). A store stop that looks like an address switches to Address, with a note to switch back. Address stops go through the drive-time matrix and the Any / First / Last locks like a chosen branch, show the picked name or address in the result and the map links, and never go into `branch_cache`.
+- **Address autocomplete** on Address stops, the start and the end: up to 5 Geoapify suggestions after 3 characters, 300 ms after the last keystroke, centered on the start or the device. A failed lookup is retried once after about a second. An Address stop typed but never picked is looked up once at search time (one good match is used, several are offered, none stops the search). The new `autocomplete_address` callable keeps the Geoapify key on the server, needs Google sign-in, and is capped at 300 lookups per user and 1,500 for the app per UTC day (`autocomplete_usage/{uid}` and `usage_daily/{day}.autocomplete_calls`). Lookups don't count as searches; each is 1 Geoapify credit.
+- **Clear all** resets the form, stop types, locks, suggestions, results and messages (after "Clear everything?" unless the form is empty) and drops a running search. Sign-in, usage, the saved home and saved trips stay. Every stop row has an ×.
+
+Checked after the deploy: the page returns 200, `autocomplete_address` answers `UNAUTHENTICATED` without sign-in and returns suggestions when signed in.
 
 Redeploy:
 
