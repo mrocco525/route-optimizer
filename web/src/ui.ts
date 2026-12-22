@@ -1,10 +1,13 @@
 // DOM rendering helpers. No Firebase calls here.
 
+import { attach_address_autocomplete, type AddressFetchResult } from "./address_autocomplete";
+import type { AddressSuggestion } from "./address_lookup";
 import { attach_autocomplete } from "./autocomplete";
 import type { AlternativeRoute, RouteResult, RouteView, StopInOrder, UsageSummary } from "./firebase_client";
 import type { SavedTrip } from "./saved_trips";
 import type { Suggestion } from "./store_suggestions";
 import { finish_line, format_time, type TripTimes } from "./trip_times";
+import type { StopDetail, StopKind } from "./planner_state";
 import { STOP_POSITION_LABELS, type StopPosition } from "./stop_positions";
 
 export const MAX_STOPS = 3;
@@ -17,6 +20,8 @@ export const SEARCH_STATUS_STEPS: readonly { after_ms: number; text: string }[] 
   { after_ms: 10000, text: "Still looking, one store is hard to find..." },
 ];
 export const MAX_STOP_LENGTH = 60;
+/** An Address stop holds a whole street address. Matches MAX_TEXT_LENGTH on the server. */
+export const MAX_ADDRESS_LENGTH = 200;
 
 export function get_element<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -78,6 +83,10 @@ export interface StopHandlers {
   /** Moves the stop at `from` to `to`. `from_keyboard` keeps focus on its handle afterwards. */
   on_move: (from: number, to: number, from_keyboard: boolean) => void;
   on_position: (index: number, position: StopPosition) => void;
+  /** The user chose Store or Address for a stop. */
+  on_kind: (index: number, kind: StopKind) => void;
+  /** The user picked an address suggestion (or a search-time choice) for an Address stop. */
+  on_pick_address: (index: number, suggestion: AddressSuggestion) => void;
 }
 
 const GRIP_SVG =
@@ -159,8 +168,12 @@ export interface StopListOptions {
   positions: readonly StopPosition[];
   /** Keep my order fixes every stop: the arrows show and the Any/First/Last pickers hide. */
   keep_order: boolean;
-  /** Autofill suggestions for what's typed in a stop. */
+  /** Autofill suggestions for what's typed in a Store stop. */
   suggest: (typed: string) => Suggestion[];
+  /** Aligned with the stops: Store or Address, picks, notes, choices and errors. */
+  details: readonly StopDetail[];
+  /** Address suggestions for what's typed in an Address stop. */
+  fetch_addresses: (typed: string) => Promise<AddressFetchResult>;
 }
 
 /** Any / First / Last for one stop. */
@@ -191,10 +204,79 @@ function icon_button(label: string, symbol: string, disabled: boolean, on_click:
   return button;
 }
 
+/** Store / Address for one stop, as two pressed-or-not buttons. */
+function kind_toggle(index: number, kind: StopKind, handlers: StopHandlers): HTMLDivElement {
+  const group = create_element("div", "kind_toggle");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", `Stop ${index + 1} is a`);
+  for (const [value, label] of [
+    ["store", "Store"],
+    ["address", "Address"],
+  ] as const) {
+    const button = create_element("button", "kind_button", label);
+    button.type = "button";
+    button.id = `stop_kind_${index}_${value}`;
+    button.setAttribute("aria-pressed", String(kind === value));
+    button.title = value === "store" ? "Find the fastest branch nearby" : "A street address or one exact place";
+    button.addEventListener("click", () => {
+      if (kind !== value) {
+        handlers.on_kind(index, value);
+      }
+    });
+    group.append(button);
+  }
+  return group;
+}
+
+/** The line under a stop: its type, the auto-switch note, a search-time error and choices. */
+function stop_extra(index: number, detail: StopDetail, handlers: StopHandlers): HTMLDivElement {
+  const extra = create_element("div", "stop_extra");
+  extra.append(kind_toggle(index, detail.kind, handlers));
+  if (detail.kind === "address" && detail.auto_switched) {
+    const note = create_element("p", "stop_note");
+    note.append("Looks like an address, so it's set to Address. ");
+    const undo = create_element("button", "link_button inline_link", "Make it a store");
+    undo.type = "button";
+    undo.addEventListener("click", () => handlers.on_kind(index, "store"));
+    note.append(undo);
+    extra.append(note);
+  } else if (detail.kind === "address" && !detail.picked && !detail.error && detail.choices.length === 0) {
+    extra.append(create_element("p", "stop_note", "Pick the address from the list as you type."));
+  }
+  if (detail.error) {
+    const error = create_element("p", "stop_error", detail.error);
+    error.id = `stop_error_${index}`;
+    error.setAttribute("role", "alert");
+    extra.append(error);
+  }
+  if (detail.choices.length > 0) {
+    const heading = create_element("p", "stop_note", "Which one did you mean?");
+    const list = create_element("ul", "address_choices");
+    list.setAttribute("aria-label", `Matches for stop ${index + 1}`);
+    detail.choices.forEach((choice, choice_index) => {
+      const item = create_element("li");
+      const button = create_element("button", "address_choice");
+      button.type = "button";
+      button.id = `stop_choice_${index}_${choice_index}`;
+      button.append(create_element("span", "suggestion_label", choice.name ?? choice.address));
+      if (choice.name) {
+        button.append(create_element("span", "suggestion_address", choice.address));
+      }
+      button.addEventListener("click", () => handlers.on_pick_address(index, choice));
+      item.append(button);
+      list.append(item);
+    });
+    extra.append(heading, list);
+  }
+  return extra;
+}
+
 /**
- * One row per stop on the route line: its number, the store name and the controls that matter
+ * One row per stop on the route line: its number, the stop's text and the controls that matter
  * right now. Arrows only with Keep my order (the order is otherwise chosen for you), the
- * position picker only without it, and no remove button for a lone stop.
+ * position picker only without it, and an × on every stop (a lone stop is cleared instead).
+ * Under it: Store / Address, and for an Address stop its note, error or choices. A Store stop
+ * gets the store autofill; an Address stop gets address suggestions.
  */
 export function render_stops(
   list: HTMLOListElement,
@@ -207,24 +289,42 @@ export function render_stops(
     ...stops.map((value, index) => {
       const item = create_element("li", "stop_row");
       const position = options.positions[index] ?? "any";
+      const detail = options.details[index];
+      const is_address = detail?.kind === "address";
       item.dataset.locked = String(options.keep_order || position !== "any");
+      item.dataset.kind = is_address ? "address" : "store";
       const number = create_element("span", "stop_number spine_node", String(index + 1));
       number.setAttribute("aria-hidden", "true");
 
       const input = create_element("input", "text_input stop_input");
       input.type = "text";
       input.value = value;
-      input.maxLength = MAX_STOP_LENGTH;
+      input.maxLength = is_address ? MAX_ADDRESS_LENGTH : MAX_STOP_LENGTH;
       input.id = `stop_input_${index}`;
-      input.placeholder = index === 0 ? "Store, like Target" : index === 1 ? "Another store, like Kohl's" : "Another store";
-      input.setAttribute("aria-label", `Stop ${index + 1}`);
+      input.placeholder = is_address
+        ? "Street address or place"
+        : index === 0
+          ? "Store, like Target"
+          : index === 1
+            ? "Another store, like Kohl's"
+            : "Another store";
+      input.setAttribute("aria-label", `Stop ${index + 1}${is_address ? ", address" : ""}`);
+      if (detail?.error) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", `stop_error_${index}`);
+      }
       input.autocomplete = "off";
       input.enterKeyHint = "next";
       input.addEventListener("input", () => handlers.on_input(index, input.value));
-      const combo = attach_autocomplete(input, {
-        suggest: options.suggest,
-        on_pick: (label) => handlers.on_input(index, label),
-      });
+      const combo = is_address
+        ? attach_address_autocomplete(input, {
+            fetch: options.fetch_addresses,
+            on_pick: (suggestion) => handlers.on_pick_address(index, suggestion),
+          }).wrapper
+        : attach_autocomplete(input, {
+            suggest: options.suggest,
+            on_pick: (label) => handlers.on_input(index, label),
+          });
 
       const controls = create_element("div", "stop_controls");
       if (several && options.keep_order) {
@@ -233,13 +333,16 @@ export function render_stops(
       if (several && !options.keep_order) {
         controls.append(position_picker(index, options, handlers));
       }
-      if (several) {
-        const remove = icon_button(`Remove stop ${index + 1}`, "×", false, () => handlers.on_remove(index));
-        remove.classList.add("remove_button");
-        controls.append(remove);
-      }
+      const remove = icon_button(several ? `Remove stop ${index + 1}` : "Clear this stop", "×", false, () =>
+        handlers.on_remove(index),
+      );
+      remove.classList.add("remove_button");
+      controls.append(remove);
 
       item.append(number, combo, controls);
+      if (detail) {
+        item.append(stop_extra(index, detail, handlers));
+      }
       return item;
     }),
   );
@@ -548,7 +651,11 @@ export function render_result(card: HTMLElement, result: RouteResult, options: R
     if (badge) {
       name_line.append(badge);
     }
-    item.append(create_element("span", "spine_node", String(index + 1)), name_line, create_element("span", "result_stop_address", stop.address));
+    item.append(create_element("span", "spine_node", String(index + 1)), name_line);
+    // A picked street address is its own name; don't show it twice.
+    if (!(stop.fixed && stop.address === stop.name)) {
+      item.append(create_element("span", "result_stop_address", stop.address));
+    }
     const meta = create_element("span", "result_stop_meta");
     meta.append(create_element("span", "result_stop_arrive", `Arrive ${format_time(times.arrive_ms[index])}`));
     if (stop.hours) {
@@ -560,7 +667,7 @@ export function render_result(card: HTMLElement, result: RouteResult, options: R
     }
     if (stop.category_label) {
       item.append(create_element("span", "result_stop_query", stop.category_label));
-    } else if (!loose_key(stop.name).startsWith(loose_key(stop.query))) {
+    } else if (!stop.fixed && !loose_key(stop.name).startsWith(loose_key(stop.query))) {
       item.append(create_element("span", "result_stop_query", `You typed “${stop.query}”`));
     }
     if (!alternative) {

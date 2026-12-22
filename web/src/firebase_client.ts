@@ -13,6 +13,7 @@ import {
   type User,
 } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import type { AddressMatch, AddressSuggestion, PickedPlace } from "./address_lookup";
 import type { StopPosition } from "./stop_positions";
 
 export const FUNCTIONS_REGION = "us-central1";
@@ -45,9 +46,17 @@ if (USING_EMULATORS) {
 
 // ---- Types shared with the functions ----
 
-export type StartInput = { kind: "coords"; lat: number; lng: number } | { kind: "text"; text: string };
+/** "place": an address picked from the suggestions, sent with its coordinates. */
+export type StartInput =
+  | { kind: "coords"; lat: number; lng: number }
+  | { kind: "text"; text: string }
+  | ({ kind: "place" } & PickedPlace);
 /** "start": a round trip that ends where it began. */
-export type EndInput = { kind: "text"; text: string } | { kind: "place_id"; place_id: string; label: string } | { kind: "start" };
+export type EndInput =
+  | { kind: "text"; text: string }
+  | { kind: "place_id"; place_id: string; label: string }
+  | ({ kind: "place" } & PickedPlace)
+  | { kind: "start" };
 
 /** When the trip starts and how long each stop takes, for opening hours. */
 export interface Departure {
@@ -64,6 +73,8 @@ export interface RouteRequest {
   stop_positions: StopPosition[];
   keep_order: boolean;
   departure: Departure;
+  /** Aligned with stops: the picked address of an Address stop, null for a Store stop. */
+  stop_places: (PickedPlace | null)[];
 }
 
 export type ProviderName = "google" | "geoapify";
@@ -98,6 +109,8 @@ export interface StopInOrder {
   location: LatLng | null;
   /** "Any gas station" for a kind-of-place stop. */
   category_label: string | null;
+  /** True for an Address stop. Absent in older saved results. */
+  fixed?: boolean;
   hours: StopHours | null;
   /** Miles to the nearest branch found when it is more than 5 mi from the search center. Absent in older saved results. */
   far_nearest_miles?: number | null;
@@ -241,4 +254,25 @@ const route_map_callable = httpsCallable<{ points: { lat: number; lng: number; l
 export async function fetch_route_map(points: { lat: number; lng: number; label: string }[]): Promise<string | null> {
   const result = await route_map_callable({ points });
   return result.data.image;
+}
+
+const autocomplete_callable = httpsCallable<
+  { text: string; bias: { lat: number; lng: number } | null; mode: "suggest" | "match" },
+  | { mode: "suggest"; suggestions: AddressSuggestion[]; limited: boolean }
+  | { mode: "match"; match: AddressMatch | null; limited: boolean }
+>(functions, "autocomplete_address", { timeout: 10_000 });
+
+/** Up to 5 address suggestions near `bias`. Not counted as a search; capped per day. */
+export async function autocomplete_address(
+  text: string,
+  bias: { lat: number; lng: number } | null,
+): Promise<{ suggestions: AddressSuggestion[]; limited: boolean }> {
+  const result = await autocomplete_callable({ text, bias, mode: "suggest" });
+  return result.data.mode === "suggest" ? { suggestions: result.data.suggestions, limited: result.data.limited } : { suggestions: [], limited: false };
+}
+
+/** Looks up a typed address the user never picked, once, at search time. Null match means capped. */
+export async function match_address(text: string, bias: { lat: number; lng: number } | null): Promise<AddressMatch | null> {
+  const result = await autocomplete_callable({ text, bias, mode: "match" });
+  return result.data.mode === "match" ? result.data.match : null;
 }

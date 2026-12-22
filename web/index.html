@@ -56,9 +56,9 @@
                   class="text_input"
                   type="text"
                   inputmode="text"
-                  autocomplete="street-address"
+                  autocomplete="off"
                   maxlength="200"
-                  placeholder="Address"
+                  placeholder="Address or place"
                   aria-describedby="location_text"
                 />
                 <button type="button" id="use_location_button" class="icon_button locate_button" aria-pressed="false" aria-label="Use my location" title="Use my location">
@@ -79,7 +79,17 @@
 
             <div class="spine_block spine_add">
               <span class="spine_node node_add" aria-hidden="true"></span>
-              <button type="button" id="add_stop_button" class="add_stop_button">Add a stop</button>
+              <div class="stop_tools">
+                <button type="button" id="add_stop_button" class="add_stop_button">Add a stop</button>
+                <button type="button" id="clear_all_button" class="link_button clear_all_button">Clear all</button>
+              </div>
+              <div id="clear_confirm" class="clear_confirm" role="alertdialog" aria-labelledby="clear_confirm_text" hidden>
+                <p id="clear_confirm_text" class="clear_confirm_text">Clear everything?</p>
+                <div class="clear_confirm_buttons">
+                  <button type="button" id="clear_confirm_button" class="chip_button clear_confirm_yes">Clear</button>
+                  <button type="button" id="clear_cancel_button" class="chip_button">Cancel</button>
+                </div>
+              </div>
             </div>
 
             <div class="spine_block spine_end">
@@ -93,7 +103,7 @@
                   class="text_input"
                   type="text"
                   inputmode="text"
-                  autocomplete="street-address"
+                  autocomplete="off"
                   maxlength="200"
                   placeholder="Address"
                 />

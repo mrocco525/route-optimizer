@@ -4,7 +4,8 @@
 //   usage/{uid}            { month_key: "YYYY-MM", search_count, updated_at }
 //   users/{uid}            { plan: "premium" }  (set by hand in the console)
 //   app_usage/{YYYY-MM-DD} { search_count }
-//   usage_daily/{YYYY-MM-DD} { google_timing_calls, reverse_geocode_calls }  (per UTC day)
+//   usage_daily/{YYYY-MM-DD} { google_timing_calls, reverse_geocode_calls, autocomplete_calls }  (per UTC day)
+//   autocomplete_usage/{uid} { day_key: "YYYY-MM-DD", count, updated_at }  (address lookups, per UTC day)
 
 import { FieldValue, type DocumentData, type Firestore } from "firebase-admin/firestore";
 import { HttpsError } from "firebase-functions/v2/https";
@@ -176,4 +177,48 @@ export function create_firestore_timing_counter(
   now: () => Date = () => new Date(),
 ): { reserve(): Promise<boolean> } {
   return create_firestore_daily_counter(db, "google_timing_calls", daily_cap, now);
+}
+
+/** Why an address lookup was refused, or "ok" when it was counted. */
+export type AutocompleteReservation = "ok" | "user_cap" | "app_cap";
+
+/**
+ * The user's new autocomplete count for `today`, or null when they already reached
+ * `per_user_cap` today. A count from an earlier day starts again at 0.
+ */
+export function next_user_day_count(data: DocumentData | undefined, today: string, per_user_cap: number): number | null {
+  const raw = data?.day_key === today ? data?.count : 0;
+  const count = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
+  return count >= per_user_cap ? null : count + 1;
+}
+
+/**
+ * Counts one address lookup (autocomplete or a search-time geocode) for a user and for the app,
+ * in one transaction. Refused past `per_user_cap` for the user or `app_cap` for the whole app
+ * (per UTC day). Never touches the monthly search count.
+ */
+export async function reserve_autocomplete_call(
+  db: Firestore,
+  uid: string,
+  per_user_cap: number,
+  app_cap: number,
+  now: Date = new Date(),
+): Promise<AutocompleteReservation> {
+  const today = day_key(now);
+  const user_ref = db.collection("autocomplete_usage").doc(uid);
+  const app_ref = db.collection("usage_daily").doc(today);
+  return db.runTransaction(async (transaction) => {
+    const [user_snapshot, app_snapshot] = await transaction.getAll(user_ref, app_ref);
+    const user_next = next_user_day_count(user_snapshot.data(), today, per_user_cap);
+    if (user_next === null) {
+      return "user_cap";
+    }
+    const app_next = next_timing_count(app_snapshot.get("autocomplete_calls"), app_cap);
+    if (app_next === null) {
+      return "app_cap";
+    }
+    transaction.set(user_ref, { day_key: today, count: user_next, updated_at: FieldValue.serverTimestamp() });
+    transaction.set(app_ref, { autocomplete_calls: app_next, updated_at: FieldValue.serverTimestamp() }, { merge: true });
+    return "ok";
+  });
 }
