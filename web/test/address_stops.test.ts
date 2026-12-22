@@ -90,14 +90,14 @@ describe("picked addresses", () => {
 });
 
 describe("stop types", () => {
-  it("switches a Store stop that looks like an address, with a note", () => {
+  it("counts typed text that looks like an address as an Address stop", () => {
     const detail = stop_after_typing(new_stop_detail(), "5123 Main St", is_known_store);
-    expect(detail).toMatchObject({ kind: "address", auto_switched: true, picked: null });
+    expect(detail).toMatchObject({ kind: "address", kind_chosen: false, picked: null });
   });
 
   it("stays a store after the user switched it back by hand", () => {
     const back = set_stop_kind(stop_after_typing(new_stop_detail(), "5123 Main St", is_known_store), "store");
-    expect(back).toMatchObject({ kind: "store", kind_chosen: true, auto_switched: false });
+    expect(back).toMatchObject({ kind: "store", kind_chosen: true });
     expect(stop_after_typing(back, "5123 Main Street", is_known_store).kind).toBe("store");
   });
 
@@ -105,7 +105,7 @@ describe("stop types", () => {
     const picked = pick_stop_address({ ...new_stop_detail(), error: "Couldn't find that address." }, to_picked(HOUSE));
     expect(picked).toMatchObject({ kind: "address", error: null });
     expect(stop_after_typing(picked, HOUSE.address, is_known_store).picked).not.toBeNull();
-    const typed_over = stop_after_typing({ ...picked, choices: [SUGGESTION] }, "5123 Main", is_known_store);
+    const typed_over = stop_after_typing({ ...picked, choices: [SUGGESTION] }, "5123 Main Str", is_known_store);
     expect(typed_over).toMatchObject({ picked: null, choices: [], kind: "address" });
   });
 

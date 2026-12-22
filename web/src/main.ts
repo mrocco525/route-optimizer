@@ -29,6 +29,7 @@ import {
 } from "./firebase_client";
 import {
   MAX_STOPS,
+  MAX_STOP_LENGTH,
   clear_message,
   friendly_error,
   get_element,
@@ -40,6 +41,7 @@ import {
   SEARCH_STATUS_STEPS,
   show_message,
   show_route_map,
+  show_kind_label,
   show_search_status,
 } from "./ui";
 import { get_precise_fix, LocationFailure, type Fix } from "./location";
@@ -47,11 +49,14 @@ import {
   add_blank_stop,
   clean_form,
   clean_stop_details,
+  details_for_trip,
   empty_form,
   is_form_empty,
   new_stop_detail,
   pick_stop_address,
+  pick_stop_store,
   set_stop_kind,
+  settle_stop_kinds,
   stop_after_typing,
   stop_places_for,
   unpicked_address_stops,
@@ -128,7 +133,7 @@ let start_coords: Coords | null = null;
 let stops: string[] = [""];
 /** Any / First / Last for each stop, aligned with stops. */
 let stop_positions: StopPosition[] = ["any"];
-/** Store or Address, picked address, notes and choices for each stop, aligned with stops. */
+/** Store or address, picks, choices and errors for each stop, aligned with stops. */
 let stop_details: StopDetail[] = [new_stop_detail()];
 /** The start or end picked from the address suggestions, while the field still shows it. */
 let start_pick: PickedPlace | null = null;
@@ -198,19 +203,32 @@ function load_saved_trips(): SavedTrip[] {
 // ---- Rendering ----
 
 /**
- * Focuses a stop's field with the caret at the end, after its row was drawn again. An Address
- * stop is asked for suggestions straight away, since the keystroke that switched it went to the
- * old row.
+ * Focuses a stop's field with the caret at the end, after its row was drawn again while the user
+ * typed. Its dropdown is asked for straight away, since the keystroke went to the old row.
  */
 function focus_stop(index: number): void {
   const input = document.getElementById(`stop_input_${index}`) as HTMLInputElement | null;
   if (input) {
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
-    if (stop_details[index]?.kind === "address") {
-      input.dispatchEvent(new Event("input"));
-    }
+    input.dispatchEvent(new Event("input"));
   }
+}
+
+/** Updates one stop's Store / Address label in place, so its field keeps focus while typing. */
+function refresh_stop_label(index: number): void {
+  const label = document.getElementById(`stop_kind_${index}`) as HTMLButtonElement | null;
+  const detail = stop_details[index] ?? new_stop_detail();
+  if (label) {
+    show_kind_label(label, index, detail.kind, stops[index] ?? "");
+    label.closest<HTMLElement>(".stop_row")?.setAttribute("data-kind", detail.kind);
+  }
+}
+
+/** Decides every unpicked, untapped stop from its text, now that the full store list has loaded. */
+function settle_stops(): void {
+  stop_details = settle_stop_kinds(stops, stop_details, is_known_store);
+  stops.forEach((_, index) => refresh_stop_label(index));
 }
 
 /** Where address suggestions are centered: the start, else the device, else nowhere. */
@@ -218,7 +236,7 @@ function address_bias(): { lat: number; lng: number } | null {
   return choose_bias(pick_still_matches(start_pick, start_input.value) ? start_pick : null, start_coords, device_fix);
 }
 
-/** Address suggestions for an Address stop, the start or the end. */
+/** Address and place suggestions for a stop, the start or the end. */
 async function fetch_addresses(typed: string): Promise<AddressFetchResult> {
   if (!current_user) {
     return { suggestions: [], note: "Sign in to see address suggestions." };
@@ -244,15 +262,12 @@ function refresh_stops(focus_index?: number): void {
       const before = stop_details[index] ?? new_stop_detail();
       const after = stop_after_typing(before, value, is_known_store);
       stop_details[index] = after;
-      // Draw the row again only when what it shows changed (it switched to Address, or a note went).
-      if (
-        after.kind !== before.kind ||
-        before.choices.length > 0 ||
-        before.error !== null ||
-        (before.picked !== null) !== (after.picked !== null)
-      ) {
+      // Draw the row again only when a search-time error or choices went; otherwise just its label.
+      if (before.choices.length > 0 || before.error !== null) {
         refresh_stops();
         focus_stop(index);
+      } else {
+        refresh_stop_label(index);
       }
     },
     on_remove: (index) => {
@@ -286,12 +301,18 @@ function refresh_stops(focus_index?: number): void {
     on_kind: (index, kind) => {
       stop_details[index] = set_stop_kind(stop_details[index] ?? new_stop_detail(), kind);
       refresh_stops();
-      focus_stop(index);
+      document.getElementById(`stop_kind_${index}`)?.focus();
     },
     on_pick_address: (index, suggestion) => {
       const picked = to_picked(suggestion);
       stops[index] = picked.label;
       stop_details[index] = pick_stop_address(stop_details[index] ?? new_stop_detail(), picked);
+      refresh_stops();
+      document.getElementById(`stop_input_${index}`)?.focus();
+    },
+    on_pick_store: (index, label) => {
+      stops[index] = label;
+      stop_details[index] = pick_stop_store(stop_details[index] ?? new_stop_detail(), label);
       refresh_stops();
       document.getElementById(`stop_input_${index}`)?.focus();
     },
@@ -331,10 +352,7 @@ function load_trip(trip: SavedTrip): void {
   clear_message();
   stops = [...trip.stops];
   stop_positions = clean_stop_positions(trip.stop_positions, stops.length);
-  stop_details = stops.map((stop, index) => {
-    const place = trip.stop_places?.[index] ?? null;
-    return place ? pick_stop_address(set_stop_kind(new_stop_detail(), "address"), { ...place, label: stop }) : new_stop_detail();
-  });
+  stop_details = details_for_trip(trip);
   keep_order_toggle.checked = trip.keep_order;
   round_trip = trip.end.kind === "start";
   const home = load_home();
@@ -487,6 +505,15 @@ function build_request(): RouteRequest | null {
       trimmed_stops.length === 1 ? "Add a stop, like “Target”." : `Stop ${blank_index + 1} is blank. Fill it in or remove it.`,
     );
     document.getElementById(`stop_input_${blank_index}`)?.focus();
+    return null;
+  }
+  settle_stops();
+  const long_store_index = trimmed_stops.findIndex(
+    (stop, index) => stop_details[index]?.kind === "store" && stop.length > MAX_STOP_LENGTH,
+  );
+  if (long_store_index !== -1) {
+    show_message(`Stop ${long_store_index + 1} is too long for a store name. If it's an address, tap its Store label.`);
+    document.getElementById(`stop_kind_${long_store_index}`)?.focus();
     return null;
   }
   const home = load_home();
@@ -665,7 +692,7 @@ async function resolve_typed_addresses(generation: number): Promise<boolean> {
         error: failed
           ? "Couldn't look up that address right now. Try again."
           : match === null
-            ? "Address lookups are used up for today. Pick it from the list, or make this stop a store."
+            ? "Address lookups are used up for today. Pick it from the list, or tap its Address label to make it a store."
             : "Couldn't find that address. Check it, or pick it from the suggestions.",
       };
     }
