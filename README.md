@@ -4,10 +4,10 @@ Plan the fastest way to run your errands. Enter where you start, where you end a
 
 **Live app:** https://route-optimizer-32d15.web.app
 
-<!-- SCREENSHOTS: add 1-2 images here, e.g. docs/screenshots/planner.png (the planner with stops filled in)
-     and docs/screenshots/result.png (the result card with the route line and the Google Maps button).
-     Phone-width shots (about 390 px wide) read best. Use:
-     ![Planner](docs/screenshots/planner.png) ![Result](docs/screenshots/result.png) -->
+<p>
+  <img src="docs/form.png" alt="Planner with a start, three stops (two stores and an address) and the search running" width="58%">
+  <img src="docs/route.png" alt="Result: 47 minute route on a map, arrival time at each stop, and the Open in Google Maps button" width="38%">
+</p>
 
 ## What it does
 
